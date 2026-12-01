@@ -1152,13 +1152,26 @@ cc_commande_menu() {
   case ":$PATH:" in *":$HOME/.local/bin:"*) printf 'baluchon' ;; *) printf '%s' "$b" ;; esac
 }
 
+# Le périphérique RÉEL du terminal de contrôle (/dev/ttys003, /dev/pts/2…), à défaut /dev/tty. WHY (01/12, « tout
+# crash ») : branché sur l'alias /dev/tty, Claude (Bun) meurt aussitôt sous macOS (« EINVAL: invalid argument, kqueue »),
+# au lancement comme à « Ajouter un compte ». `ps -o tty=` lit le terminal de contrôle même quand l'entrée est le tube
+# de `curl | bash`. Réponse douteuse (« ?? », caractère inattendu, pas un périphérique) → /dev/tty.
+cc_vrai_terminal() {
+  local t
+  t="$(ps -o tty= -p "$$" 2>/dev/null | tr -d ' \r\n')" || t=''
+  case "$t" in
+    ''|'?'*|*[!A-Za-z0-9/]*|*..*|/*) t='' ;;
+  esac
+  if [ -n "$t" ] && [ -c "/dev/$t" ]; then printf '/dev/%s' "$t"; else printf '/dev/tty'; fi
+}
+
 # Ouvre le menu depuis le lien d'installation. $1 = chemin de Claude.command. Rend le code de sortie du
 # menu (0 : fermé normalement ; autre : « Partir » incomplet, voir cc_depart), ou 0 sans terminal.
 # WHY un ENFANT et non `exec` : l'appelant a des nettoyages à faire quand le menu se ferme (l'amorce
 # efface ses jetons Access et son dossier de travail). WHY /dev/tty : avec `curl … | bash`, l'entrée
 # standard est le script lui-même ; le menu doit lire le clavier. Sans terminal (cron, SSH sans -t,
 # agent), il n'y a rien à ouvrir : on dit la commande à taper, et ce n'est pas une erreur.
-# CC_TTY remplace /dev/tty (essais : un fichier).
+# CC_TTY remplace le terminal (essais : un fichier). Sans lui : le VRAI périphérique du terminal (cc_vrai_terminal).
 # Sur une installation, le menu n'est lancé qu'APRÈS cc_installation_authentique : $2 = SHA256SUMS dont la
 # signature vient d'être vérifiée (install.sh, amorce) ; sans $2, le manifeste signé que l'installation a
 # conservé. Refus (code 1, dit) sinon : « Claude.command » ne s'exécute jamais sur la foi de son seul chemin.
@@ -1166,7 +1179,7 @@ cc_commande_menu() {
 # lui-même lib/common.sh : même niveau de confiance que de taper `baluchon` (voir TECHNICAL.md, « Ce qui
 # reste hors de portée »).
 cc_open_menu() {
-  local cmd="$1" sums="${2:-}" tty="${CC_TTY:-/dev/tty}" rc=0 priv="" ok=1
+  local cmd="$1" sums="${2:-}" tty="${CC_TTY:-$(cc_vrai_terminal)}" rc=0 priv="" ok=1
   [ -x "$cmd" ] || { cc_warn "Menu introuvable ($cmd)."; return 1; }
   if cc_strict; then
     if [ -z "$sums" ]; then
