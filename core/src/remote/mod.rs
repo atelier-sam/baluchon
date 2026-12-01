@@ -221,7 +221,11 @@ fn after_connection(env: &Env, root: &Root, host: &str, forget: bool) {
     if !(forget || guest) {
         return;
     }
+    // Signaux interceptés le temps de l'effacement : un second Ctrl+C ou un arrêt ne le coupe pas en route
+    // (re-revue du 01/12). Il ne lance aucun enfant : un TERM/HUP est seulement noté.
+    crate::run::sig::install();
     let bilan = conf::purge_access_tokens(&env.home, host);
+    crate::run::sig::restore();
     if !bilan.removed.is_empty() {
         eprintln!(
             "baluchon-core : {} jeton(s) Cloudflare Access effacé(s) de cet ordinateur.",

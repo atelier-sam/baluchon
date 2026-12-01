@@ -122,6 +122,34 @@ rm -f "$T/incomplet"
 eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
 egal "G3. « Partir » le retire de ~/.profile, le reste intact" "export LANG=fr_FR.UTF-8" "$(cat "$HOME/.profile")"
 
+# ── G'. Re-revue du 01/12 ──
+# Un ~/.bash_login vide qui existait AVANT : il reçoit le bloc (bash le lit), et « Partir » le laisse en place, vide
+# (le supprimer ferait lire ~/.profile à bash). Seuls les fichiers créés par le menu (config/.path-cree) partent.
+rm -f "$HOME/.profile" "$HOME/.zprofile" "$ROOT/config/.path-cree"; : > "$HOME/.bash_login"
+CC_OS=linux SHELL=/bin/bash cc_path_pose
+vrai_si "G4. ~/.bash_login préexistant : bloc posé dedans, rien noté comme créé" \
+  sh -c 'grep -qF "# >>> baluchon >>>" "$1/.bash_login" && [ ! -s "$2" ]' _ "$HOME" "$ROOT/config/.path-cree"
+eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
+vrai_si "G5. « Partir » : ~/.bash_login vidé du bloc mais GARDÉ" sh -c '[ -e "$1" ] && [ ! -s "$1" ]' _ "$HOME/.bash_login"
+rm -f "$HOME/.bash_login"
+# Domicile à espaces : le relevé de « Partir » voit le bloc.
+H_ESP="$T/dom ici"; mkdir -p "$H_ESP"; printf '%s\n' "$CC_PATH_DEBUT" > "$H_ESP/.zprofile"
+egal "G6. domicile à espaces : cc_path_restes trouve le bloc" "$H_ESP/.zprofile" "$(HOME="$H_ESP" cc_path_restes)"
+# ~/.ssh lié et une note de poste distant : rien n'est suivi, mais c'est signalé.
+mkdir -p "$T/ssh-ailleurs"; mv "$HOME/.ssh" "$T/ssh-vrai"; ln -s "$T/ssh-ailleurs" "$HOME/.ssh"
+printf 'cle AAAANEUVE\n' > "$ROOT/config/.poste-distant"; rm -f "$T/incomplet"
+eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
+vrai_si "G7. ~/.ssh lié : rien n'est suivi, et c'est signalé (code 12)" grep -q 'est un lien' "$T/incomplet"
+rm -f "$HOME/.ssh"; mv "$T/ssh-vrai" "$HOME/.ssh"
+# Une FIFO à la place de la note ne bloque pas le relevé de « Partir ».
+rm -f "$ROOT/config/.poste-distant"; mkfifo "$ROOT/config/.poste-distant"
+( cc_depart_releve >/dev/null 2>&1; printf 'fini[%s]\n' "$CC_DEP_POSTE" > "$T/releve-fifo" ) & p=$!
+n=0; while kill -0 "$p" 2>/dev/null && [ "$n" -lt 30 ]; do sleep 0.1; n=$((n + 1)); done
+# Bloqué (régression) : l'enfant qui lit la FIFO est arrêté avec le sous-shell, sinon il garderait la sortie ouverte.
+pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
+egal "G8. note remplacée par une FIFO : le relevé de « Partir » finit, sans rien lire" "fini[]" "$(cat "$T/releve-fifo" 2>/dev/null)"
+rm -f "$ROOT/config/.poste-distant"
+
 # ── H. « Lancer le compte par défaut » : seulement un compte de l'inventaire ──
 defaut_offert() { local active="$1"; [ -n "$active" ] && accounts | grep -qxF -- "$active"; }
 mkdir -p "$ROOT/config/1"; ln -s "$T" "$ROOT/config/lien"

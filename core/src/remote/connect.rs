@@ -425,8 +425,14 @@ fn preconnexion_access(p: &Prepared) -> Result<()> {
         return Ok(());
     }
     let application = format!("https://{}", p.target.host);
-    if cloudflared::jeton_access_present(&p.cloudflared.exe, &application) {
-        return Ok(());
+    match cloudflared::etat_jeton_access(&p.cloudflared.exe, &application) {
+        cloudflared::ConnexionAccess::Faite => return Ok(()),
+        cloudflared::ConnexionAccess::Annulee => {
+            return Err(CcpError::Network(
+                "connexion à ton Mac annulée : rien n'est lancé".into(),
+            ))
+        }
+        _ => {}
     }
     eprintln!(
         "  Connexion à ton Mac ({}) : ton navigateur va s'ouvrir. Connecte-toi, puis reviens dans cette fenêtre.",

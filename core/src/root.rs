@@ -299,9 +299,10 @@ impl Root {
         out
     }
 
-    /// Dossiers au nom réservé qui ont servi de COMPTE Claude avant la réservation : ils portent `.claude.json`,
-    /// que Claude pose dans tout `CLAUDE_CONFIG_DIR`. Les fichiers ssh de « Parler à mes agents » (le vrai usage de
-    /// `remote`) n'en ont pas : ils ne sont jamais pris pour un compte. Jamais un lien. Pour la purge seulement.
+    /// Dossiers au nom réservé qui ont servi de COMPTE Claude avant la réservation : ils portent `.claude.json`
+    /// (que Claude pose dans tout `CLAUDE_CONFIG_DIR`), `.credentials.json` ou `oauth.token` (jeton seul, format
+    /// pris en charge). Les fichiers ssh de « Parler à mes agents » (le vrai usage de `remote`) n'en ont aucun : ils
+    /// ne sont jamais pris pour un compte. Jamais un lien. Pour la purge seulement.
     pub fn legacy_reserved_profiles(&self) -> Vec<Profile> {
         let dir = format!("{}{}{PROFILES_DIR}", self.raw, self.style.sep());
         std::fs::read_dir(&dir)
@@ -310,7 +311,12 @@ impl Root {
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .filter_map(|e| e.file_name().to_str().and_then(Profile::legacy_reserved))
-            .filter(|p| self.profile(p).claude_json().is_file())
+            .filter(|p| {
+                let pd = self.profile(p);
+                [pd.claude_json(), pd.credentials_file(), pd.token_file()]
+                    .iter()
+                    .any(|f| f.is_file())
+            })
             .collect()
     }
 

@@ -1033,17 +1033,25 @@ cc_est_installation() {
 
 # Étiquette INFORMATIVE de la release (« v3.0.0 » si CCP_DL en désigne une, sinon « latest »). Elle ne
 # décide de rien : l'identité d'une release est l'empreinte de son SHA256SUMS signé.
+# $1 = SHA256SUMS authentifié : le noyau n'est exécuté que s'il a, À CET INSTANT, l'empreinte que cette liste donne
+# pour sa plateforme (revue du 01/12 : vérifié plus tôt, il aurait pu être remplacé entre-temps). Sinon « latest ».
 cc_release_tag() {
-  local v
+  local v sums="${1:-}" core want
   case "$CCP_DL" in
     */releases/download/*) printf '%s' "${CCP_DL##*/}" ;;
     *)
+      core="$ROOT/bin/${CORE_PLAT:-}/baluchon-core${EXE:-}"
+      want=''
+      if [ -n "$sums" ] && [ -f "$sums" ]; then
+        want="$(awk -v n="baluchon-core-${CORE_PLAT:-}${EXE:-}" '$2==n || $2=="*"n {print $1; exit}' "$sums" 2>/dev/null)" || want=''
+      fi
+      if [ -z "$want" ] || [ -L "$core" ] || [ "$(cc_sha256 "$core")" != "$want" ]; then printf 'latest'; return 0; fi
       # Source « latest » (Mettre à jour → Le portable lui-même) : le tag noté était « latest », et l'en-tête du menu
       # (baluchon_ver) perdait « Baluchon 3.1.x · » (passe complète du menu Mac, 01/12). La version d'une release EST
       # celle de son noyau (scripts/release.sh : tag = v<version de core/Cargo.toml>) ; on la demande au noyau POSÉ,
       # dont l'empreinte vient d'être vérifiée contre les sommes signées (cc_update_portable, install.sh). Réponse de
       # forme inattendue : « latest », comme avant.
-      v="$("$ROOT/bin/${CORE_PLAT:-}/baluchon-core${EXE:-}" --version 2>/dev/null </dev/null | awk 'NR==1 {print $NF}')"
+      v="$("$core" --version 2>/dev/null </dev/null | awk 'NR==1 {print $NF}')"
       case "$v" in
         [0-9]*.[0-9]*) case "$v" in *[!0-9A-Za-z.+-]*) printf 'latest' ;; *) printf 'v%s' "$v" ;; esac ;;
         *) printf 'latest' ;;
@@ -1066,7 +1074,7 @@ cc_release_noter() {
   # cc_poser / cc_ecrire : plus de `.baluchon-sums.$$` à un nom prévisible (un lien posé d'avance était suivi).
   cc_poser "$sums" "$ROOT/.baluchon-sums" || return 1
   cc_poser "$sig" "$ROOT/.baluchon-sums.sig" || return 1
-  tag="$(cc_release_tag | tr -c 'A-Za-z0-9._+-' '_')"
+  tag="$(cc_release_tag "$sums" | tr -c 'A-Za-z0-9._+-' '_')"
   printf 'baluchon-release 1\nsums %s\ntag %s\n' "$h" "$tag" | cc_ecrire "$ROOT/.baluchon-release"
 }
 
@@ -1175,7 +1183,9 @@ CC_PATH_FIN='# <<< baluchon <<<'
 # WHY le fichier de bash choisi parmi trois (revue du 01/12) : bash de connexion lit le PREMIER qui existe de
 # ~/.bash_profile, ~/.bash_login, ~/.profile. Créer ~/.bash_profile sur un Linux qui n'a que ~/.profile ferait que
 # bash cesse de lire ~/.profile, donc tous les réglages de l'utilisateur. On écrit dans celui qu'il lit déjà.
-CC_PATH_TOUS="$HOME/.zprofile $HOME/.bash_profile $HOME/.bash_login $HOME/.profile"
+# Les fichiers que le menu CRÉE sont notés (config/.path-cree, un nom de base par ligne) : « Partir » ne supprime
+# que ceux-là une fois vides. Un fichier qui existait avant, même vide, reste en place (le supprimer changerait
+# l'ordre de lecture de bash : un ~/.bash_login vide masquait ~/.profile, revue du 01/12).
 # ~/.zprofile : sous zsh, et toujours sur un Mac (le Terminal ouvre zsh par défaut, même si $SHELL dit autre chose
 # pour ce compte) ; jamais créé sur un Linux en bash, où il n'aurait rien à faire.
 cc_path_fichiers() {
@@ -1200,6 +1210,11 @@ cc_path_pose() {
     grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && continue
     # Un fichier qui ne finit pas par un saut de ligne : on en ajoute un, sinon la balise collerait à sa fin.
     nl=''; if [ -s "$f" ] && [ -n "$(tail -c1 "$f" 2>/dev/null)" ]; then nl=1; fi
+    if [ ! -e "$f" ] && [ ! -L "$f" ]; then
+      # Noté AVANT d'écrire : sans note possible, le fichier n'est pas créé (« Partir » ne saurait pas qu'il est à nous).
+      { [ ! -L "$ROOT/config" ] && mkdir -p "$ROOT/config" 2>/dev/null \
+        && printf '%s\n' "$(basename "$f")" >> "$ROOT/config/.path-cree"; } 2>/dev/null || { r=1; continue; }
+    fi
     {
       [ -z "$nl" ] || printf '\n'
       printf '%s\n' "$CC_PATH_DEBUT"
@@ -1213,7 +1228,8 @@ cc_path_pose() {
 # Les fichiers qui portent encore le bloc (relevé de « Partir »), un par ligne.
 cc_path_restes() {
   local f
-  for f in $CC_PATH_TOUS; do
+  # Liste écrite en clair, jamais une variable découpée : un domicile à espaces resterait entier.
+  for f in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
     grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && printf '%s\n' "$f"
   done
   return 0
@@ -1386,7 +1402,11 @@ cc_depart_releve() {
   CC_DEP_HOTES="$(cc_acces_hotes)"
   CC_DEP_CACHES="$(cc_cache_liste)"
   # Ce que « Configurer ce Mac comme poste distant » a créé (voir cc_poste_noter) : la note part avec le dossier.
-  CC_DEP_POSTE="$(cat "$ROOT/config/.poste-distant" 2>/dev/null)"
+  # Fichier ordinaire seulement, et borné : une FIFO ou un lien à cette place bloquerait « Partir » (revue du 01/12).
+  CC_DEP_POSTE=""
+  if [ -f "$ROOT/config/.poste-distant" ] && [ ! -L "$ROOT/config/.poste-distant" ]; then
+    CC_DEP_POSTE="$(head -c 4096 "$ROOT/config/.poste-distant" 2>/dev/null)"
+  fi
 }
 
 # Relit le DISQUE (jamais le code retour d'un effacement) et dit ce qui reste de ce que cc_depart_releve

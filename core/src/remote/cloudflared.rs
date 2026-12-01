@@ -288,14 +288,47 @@ pub fn ligne_de_connexion(ligne: &str) -> Option<String> {
 /// Un jeton Access valable est-il déjà rangé pour `application` ? Silencieux (rien n'est affiché, le jeton est
 /// lu puis oublié), borné à 30 s.
 pub fn jeton_access_present(cf: &Path, application: &str) -> bool {
+    etat_jeton_access(cf, application) == ConnexionAccess::Faite
+}
+
+/// Comme `jeton_access_present`, en distinguant l'annulation : `Faite` = jeton là, `Echec` = pas de jeton,
+/// `Annulee` = la sonde a été interrompue (Ctrl+C, arrêt). WHY (re-revue du 01/12) : un Ctrl+C pendant la sonde
+/// était perdu (SIGINT ignoré hérité) et suivi de l'ouverture du navigateur.
+pub fn etat_jeton_access(cf: &Path, application: &str) -> ConnexionAccess {
     let mut c = Command::new(cf);
     c.arg("access")
         .arg("token")
         .arg(format!("-app={application}"));
-    run_bounded(&mut c, None, Duration::from_secs(30)).is_ok_and(|o| {
-        o.status.is_some_and(|s| s.success())
-            && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
-    })
+    sigint_par_defaut(&mut c);
+    match run_bounded(&mut c, None, Duration::from_secs(30)) {
+        Ok(o) => match o.status {
+            Some(s) if s.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty() => {
+                ConnexionAccess::Faite
+            }
+            Some(s) if issue_de(s) == ConnexionAccess::Annulee => ConnexionAccess::Annulee,
+            _ if crate::run::sig::pending() != 0 => ConnexionAccess::Annulee,
+            _ => ConnexionAccess::Echec,
+        },
+        Err(_) => ConnexionAccess::Echec,
+    }
+}
+
+/// SIGINT remis par défaut dans l'enfant : l'appelant peut l'ignorer (`run::sig::install`), et un « ignoré » passe
+/// à l'enfant à l'`exec` ; Ctrl+C n'arrêterait plus cloudflared.
+fn sigint_par_defaut(c: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY : entre fork et exec, seul `signal` (async-signal-safe) est appelé.
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = c;
 }
 
 /// Issue de `connexion_access_lisible`. Seules `Faite` et `Echec` laissent l'appelant continuer : après un délai
@@ -325,17 +358,7 @@ pub fn connexion_access_lisible(cf: &Path, application: &str, delai: Duration) -
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY : entre fork et exec, seul `signal` (async-signal-safe) est appelé.
-        unsafe {
-            c.pre_exec(|| {
-                libc::signal(libc::SIGINT, libc::SIG_DFL);
-                Ok(())
-            });
-        }
-    }
+    sigint_par_defaut(&mut c);
     let Ok(mut enfant) = c.spawn() else {
         return ConnexionAccess::Echec;
     };
@@ -369,6 +392,12 @@ pub fn connexion_access_lisible(cf: &Path, application: &str, delai: Duration) -
                 let _ = enfant.kill();
                 let _ = enfant.wait();
                 break ConnexionAccess::Delai;
+            }
+            // Arrêt ou fenêtre fermée noté par `run::sig` (adressé au noyau seul) : on n'attend pas la fin du délai.
+            Ok(None) if crate::run::sig::pending() != 0 => {
+                let _ = enfant.kill();
+                let _ = enfant.wait();
+                break ConnexionAccess::Annulee;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => break ConnexionAccess::Echec,

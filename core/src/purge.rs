@@ -316,6 +316,16 @@ mod tests {
         assert_eq!((r.profiles, r.removed), (1, 1));
         assert!(!ancien.join(".credentials.json").exists());
 
+        // Ancien compte au jeton seul (oauth.token, sans .claude.json) : purgé aussi (re-revue du 01/12).
+        let t3 = tempfile::tempdir().unwrap();
+        let jeton_seul = t3.path().join("config").join("remote");
+        std::fs::create_dir_all(&jeton_seul).unwrap();
+        std::fs::write(jeton_seul.join("oauth.token"), "sk-ant-oat-factice").unwrap();
+        let root3 = Root::new(t3.path().to_str().unwrap(), PathStyle::Unix).unwrap();
+        let env3 = Env::for_tests(t3.path().to_path_buf());
+        assert_eq!(purge(&env3, &root3, None).unwrap().removed, 1);
+        assert!(!jeton_seul.join("oauth.token").exists());
+
         let t2 = tempfile::tempdir().unwrap();
         let ssh = t2.path().join("config").join("remote");
         std::fs::create_dir_all(&ssh).unwrap();

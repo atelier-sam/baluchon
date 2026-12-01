@@ -509,12 +509,17 @@ fi
 #    ~/.bash_login, ~/.profile qu'il lisait). Retiré SEULEMENT s'il est intact : une balise de début, une de fin, la
 #    ligne posée entre les deux. Un bloc retouché ou coupé (fin absente : awk aurait tout retiré jusqu'à la fin du
 #    fichier, revue du 01/12) n'est pas touché, et c'est dit. Réécrit EN PLACE (`cat >`) : mêmes droits, et un
-#    fichier lié (dotfiles) reste lié, sa cible modifiée. Vide une fois le bloc retiré : supprimé (c'est nous qui
-#    l'avions créé), sauf un lien, vidé.
+#    fichier lié (dotfiles) reste lié, sa cible modifiée. Vide une fois le bloc retiré : supprimé SEULEMENT si le
+#    menu l'avait créé (noté dans config/.path-cree) ; un fichier qui existait avant reste, vide (le supprimer
+#    changerait l'ordre de lecture de bash, revue du 01/12).
 PATH_DEBUT='# >>> baluchon >>> (posé par Baluchon pour la commande « baluchon » ; « Partir » le retire)'
 PATH_FIN='# <<< baluchon <<<'
 # shellcheck disable=SC2016  # comparé tel quel à la ligne posée par cc_path_pose
 PATH_LIGNE='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+crees=''
+if [ -f "$DIR/config/.path-cree" ] && [ ! -L "$DIR/config/.path-cree" ] && [ ! -L "$DIR/config" ]; then
+  crees="$(head -c 1024 "$DIR/config/.path-cree" 2>/dev/null)"
+fi
 for f in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
   grep -qF "$PATH_DEBUT" "$f" 2>/dev/null || continue
   if ! awk -v d="$PATH_DEBUT" -v e="$PATH_FIN" -v l="$PATH_LIGNE" '
@@ -527,7 +532,7 @@ for f in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.pro
   fi
   t="$(mktemp "${TMPDIR:-/tmp}/baluchon-rc.XXXXXX")" || { incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."; continue; }
   if awk -v d="$PATH_DEBUT" -v e="$PATH_FIN" '$0==d {s=1; next} s && $0==e {s=0; next} !s' "$f" > "$t"; then
-    if grep -q '[^[:space:]]' "$t" || [ -L "$f" ]; then cat "$t" > "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
+    if grep -q '[^[:space:]]' "$t" || [ -L "$f" ] || ! printf '%s\n' "$crees" | grep -qxF -- "$(basename "$f")"; then cat "$t" > "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
     else rm -f "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."; fi
   else
     incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
@@ -541,6 +546,10 @@ done
 POSTE_OPTIONS='from="127.0.0.1,::1",no-agent-forwarding,no-X11-forwarding'
 cle="$HOME/.ssh/ccp_agents_ed25519"
 ak="$HOME/.ssh/authorized_keys"
+# ~/.ssh lié : rien n'est suivi, mais ce n'est pas tu (setup-mac a pu écrire à travers).
+if [ -L "$HOME/.ssh" ] && [ -s "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config/.poste-distant" ]; then
+  incomplet 12 "$HOME/.ssh est un lien : la clé des agents et sa ligne d'authorized_keys ne sont pas retirées. Supprime-les toi-même."
+fi
 if [ -f "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config" ] && [ ! -L "$HOME/.ssh" ]; then
   while IFS= read -r l || [ -n "$l" ]; do
     case "$l" in
