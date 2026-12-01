@@ -13,6 +13,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$ROOT/lib/common.sh"
 cc_detect_platform
+# Une note « tag latest » (mise à jour jouée par une version d'avant 3.1.5) : l'en-tête retrouve « Baluchon 3.1.x ».
+cc_release_retag >/dev/null 2>&1 || true
 # Le wizard ne doit pas mourir quand on fait Ctrl+C dans Claude (le signal va à
 # tout le groupe de processus). On l'ignore ici ; chaque enfant (baluchon-core, ssh,
 # winget…) est lancé avec Ctrl+C rétabli (ccp_core / sub()).

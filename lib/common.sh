@@ -1078,6 +1078,28 @@ cc_release_noter() {
   printf 'baluchon-release 1\nsums %s\ntag %s\n' "$h" "$tag" | cc_ecrire "$ROOT/.baluchon-release"
 }
 
+# Répare une note « tag latest » laissée par une version d'avant 3.1.5 : la mise à jour vers 3.1.5 est jouée par
+# l'ANCIEN code (déjà en mémoire), qui note encore « latest » ; l'en-tête du menu perdait « Baluchon 3.1.x · »
+# jusqu'à la mise à jour suivante (passe VM du 02/12). Joué par le menu au démarrage. Le tag n'est recalculé que si
+# la note décrit bien le manifeste conservé ET que sa signature se vérifie à l'instant (cc_sums_signees) ;
+# cc_release_tag n'exécute le noyau que s'il a l'empreinte de ce manifeste. Informatif : tout échec laisse la note.
+cc_release_retag() {
+  local f="$ROOT/.baluchon-release" h tag d rc=0
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -qx 'tag latest' "$f" 2>/dev/null || return 0
+  h="$(cc_sha256 "$ROOT/.baluchon-sums")"; [ -n "$h" ] || return 0
+  grep -qx "sums $h" "$f" 2>/dev/null || return 0
+  d="$(mktemp -d)" || return 0
+  chmod 700 "$d" 2>/dev/null || true
+  if cc_sums_signees > "$d/SHA256SUMS" && [ "$(cc_sha256 "$d/SHA256SUMS")" = "$h" ]; then
+    tag="$(CCP_DL='' cc_release_tag "$d/SHA256SUMS" | tr -c 'A-Za-z0-9._+-' '_')"
+    if [ -n "$tag" ] && [ "$tag" != latest ]; then
+      printf 'baluchon-release 1\nsums %s\ntag %s\n' "$h" "$tag" | cc_ecrire "$f" || rc=1
+    fi
+  fi
+  rm -rf "$d"
+  return "$rc"
+}
+
 # Tout ce que cette installation EXÉCUTE ou source a-t-il l'empreinte d'une liste authentifiée ? $1 = SHA256SUMS
 # dont la signature a été vérifiée (frais, ou relu de cc_sums_signees). Vérifie le menu, la bibliothèque, le
 # désinstalleur, le noyau public (empreintes du manifeste), puis Claude et gum (références notées quand

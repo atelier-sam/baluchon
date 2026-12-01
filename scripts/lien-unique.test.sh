@@ -114,7 +114,7 @@ CURL
 printf '#!/bin/sh\necho "$@" >> "${GUM_CTL:?}/security.log"\nexit 44\n' > "$FAUX/security"   # filet : jamais le vrai Trousseau
 cat > "$FAUX/noyau" <<'NOYAU'
 #!/usr/bin/env bash
-case "${1:-}" in --contract) echo 1; exit 0 ;; --version) echo faux; exit 0 ;; esac
+case "${1:-}" in --contract) echo 1; exit 0 ;; --version) echo "baluchon-core 9.8.7"; exit 0 ;; esac
 [ "${1:-}" = --root ] && shift 2
 case "${1:-} ${2:-}" in
   "accounts best") echo perso; exit 0 ;;
@@ -196,6 +196,20 @@ egal "A1. …et son en-tête" "baluchon-release 1" "$(sed -n 1p "$DIR/.baluchon-
 ne_dit_pas "A1. …sans BALUCHON_ETAPES, aucun repère d'étape (sortie inchangée)" "@@etape"
 ne_dit_pas "A1. …sans BALUCHON_OUVRIR_MENU, le menu ne s'ouvre pas" "À bientôt"
 egal "A1. …aucun menu ouvert" 0 "$(nb_menus)"
+
+# Note « tag latest » laissée par une mise à jour jouée par une version d'avant 3.1.5 (passe VM du 02/12) : le menu
+# la répare au démarrage, d'après le noyau vérifié contre le manifeste signé conservé. Noyau altéré : rien n'est repris.
+retag() { bash -c 'ROOT="$1"; . "$1/lib/common.sh"; cc_detect_platform; cc_release_retag' _ "$DIR"; }
+cp "$DIR/.baluchon-release" "$T/release-avant"
+printf 'baluchon-release 1\nsums %s\ntag latest\n' "$(SHA_REL)" > "$DIR/.baluchon-release"
+retag
+egal "A1b. note « tag latest » réparée : version du noyau vérifié" "tag v9.8.7" "$(sed -n 3p "$DIR/.baluchon-release")"
+egal "A1b. …l'empreinte des sommes est gardée" "sums $(SHA_REL)" "$(sed -n 2p "$DIR/.baluchon-release")"
+printf 'baluchon-release 1\nsums %s\ntag latest\n' "$(SHA_REL)" > "$DIR/.baluchon-release"
+cp -p "$DIR/bin/$CORE_PLAT/baluchon-core" "$T/noyau-vrai"; printf '\n# altéré\n' >> "$DIR/bin/$CORE_PLAT/baluchon-core"
+retag
+egal "A1b. noyau altéré : la note reste « latest » (jamais exécuté)" "tag latest" "$(sed -n 3p "$DIR/.baluchon-release")"
+cp -p "$T/noyau-vrai" "$DIR/bin/$CORE_PLAT/baluchon-core"; cp "$T/release-avant" "$DIR/.baluchon-release"
 
 instantane > "$T/avant"
 joue "$INSTALL"
