@@ -30,6 +30,34 @@ cols()        { local c; c=$(tput cols 2>/dev/null || echo "${COLUMNS:-80}"); ca
 free_space()  { df -h "$ROOT" 2>/dev/null | awk 'NR==2{print $4}'; }
 os_label()    { case "$CC_OS" in darwin) echo macOS;; linux) echo Linux;; win32) echo Windows;; *) echo "$CC_OS";; esac; }
 ver_str()     { tr -d ' \r\n' < "$ROOT/VERSION" 2>/dev/null || echo '?'; }
+# La version de BALUCHON (01/12 : « C'est normal que je voie toujours le même numéro ? ») : le tag
+# de la release signée que l'installation a notée (.baluchon-release, écrit après vérification de la signature).
+baluchon_ver() { sed -n 's/^tag v\{0,1\}\([0-9][0-9A-Za-z.+-]*\)\r\{0,1\}$/\1/p' "$ROOT/.baluchon-release" 2>/dev/null | head -n 1; }
+# L'édition posée, lue dans le manifeste de la génération COURANTE de la couche (même règle que core/src/layer.rs :
+# overlay/CURRENT = « gen/<nom> », nom sans séparateur ; sans pointeur, la couche est à plat sous overlay/) : la partie
+# après « + » de sa version, « 3.1.4+ext.2 » → « ext 2 ». Rien si pas de couche ou forme inattendue.
+couche_ver() {
+  local o="$ROOT/overlay" g="" v
+  if [ -e "$o/CURRENT" ]; then
+    [ -f "$o/CURRENT" ] && [ ! -L "$o/CURRENT" ] || return 0
+    g="$(head -n 1 "$o/CURRENT" 2>/dev/null | tr -d '\r')"
+    case "$g" in gen/[A-Za-z0-9]*) g="${g#gen/}" ;; *) return 0 ;; esac
+    case "$g" in *[!A-Za-z0-9._-]*) return 0 ;; esac
+    o="$o/gen/$g"
+  fi
+  v="$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' "$o/LAYER" 2>/dev/null | head -n 1 | tr -d "\"'\r")"
+  case "$v" in *+?*) v="${v#*+}" ;; *) return 0 ;; esac
+  case "$v" in *[!A-Za-z0-9._-]*) return 0 ;; esac
+  printf '%s' "$v" | tr '.' ' '
+}
+# « Baluchon 3.1.4 · ext 2 · Claude 2.1.330 » : ce qui manque est omis, jamais deviné.
+versions_str() {
+  local b c s=''
+  b="$(baluchon_ver)"; c="$(couche_ver)"
+  [ -z "$b" ] || s="Baluchon $b"
+  [ -z "$c" ] || s="${s:+$s · }$c"
+  printf '%s' "${s:+$s · }Claude $(ver_str)"
+}
 accounts()    { local d n; for d in "$ROOT"/config/*/; do [ -d "$d" ] || continue; n="$(basename "$d")"; case "$n" in ._*|.*) continue;; esac; echo "$n"; done; }
 pause_key()   { printf '\n'; gum input --placeholder "Entrée pour revenir" >/dev/null 2>&1 || true; }
 title()       { clear 2>/dev/null || true; gum style --border rounded --border-foreground "$ORANGE" --padding "0 2" --margin "1 0 1 2" --foreground "$ORANGE" --bold "$1"; }
@@ -66,8 +94,9 @@ render() {
   clear 2>/dev/null || true
   local c pw status stable banner=""
   c="$(cols)"; pw=$((c-6)); [ "$pw" -gt 76 ] && pw=76; [ "$pw" -lt 24 ] && pw=24
-  if [ "$c" -ge 54 ]; then status="Claude v$(ver_str) · $(os_label) · $(free_space) libres · bypass ON"
-  else status="v$(ver_str) · bypass ON"; fi
+  # Deux lignes : les versions (Baluchon, édition, Claude), puis la machine. Étroit : la version de Baluchon seule.
+  if [ "$c" -ge 54 ]; then status="$(versions_str)"$'\n'"$(os_label) · $(free_space) libres · bypass ON"
+  else status="$(baluchon_ver)"; status="${status:+v$status · }bypass ON"; fi
   stable="$(cc_claude_stable_cached 2>/dev/null)"
   if [ -n "$stable" ] && [ "$stable" != "$(ver_str)" ]; then banner="⬆ Claude $stable disponible — menu « Mettre à jour »"; fi
   # Une couche posée mais inutilisable est dite à chaque écran, jamais seulement dans le journal.
