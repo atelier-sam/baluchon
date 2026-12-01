@@ -1034,9 +1034,20 @@ cc_est_installation() {
 # Étiquette INFORMATIVE de la release (« v3.0.0 » si CCP_DL en désigne une, sinon « latest »). Elle ne
 # décide de rien : l'identité d'une release est l'empreinte de son SHA256SUMS signé.
 cc_release_tag() {
+  local v
   case "$CCP_DL" in
     */releases/download/*) printf '%s' "${CCP_DL##*/}" ;;
-    *) printf 'latest' ;;
+    *)
+      # Source « latest » (Mettre à jour → Le portable lui-même) : le tag noté était « latest », et l'en-tête du menu
+      # (baluchon_ver) perdait « Baluchon 3.1.x · » (passe complète du menu Mac, 01/12). La version d'une release EST
+      # celle de son noyau (scripts/release.sh : tag = v<version de core/Cargo.toml>) ; on la demande au noyau POSÉ,
+      # dont l'empreinte vient d'être vérifiée contre les sommes signées (cc_update_portable, install.sh). Réponse de
+      # forme inattendue : « latest », comme avant.
+      v="$("$ROOT/bin/${CORE_PLAT:-}/baluchon-core${EXE:-}" --version 2>/dev/null </dev/null | awk 'NR==1 {print $NF}')"
+      case "$v" in
+        [0-9]*.[0-9]*) case "$v" in *[!0-9A-Za-z.+-]*) printf 'latest' ;; *) printf 'v%s' "$v" ;; esac ;;
+        *) printf 'latest' ;;
+      esac ;;
   esac
 }
 
@@ -1150,6 +1161,80 @@ cc_commande_menu() {
   local b="$HOME/.local/bin/baluchon"
   [ -x "$b" ] || { printf '%s' "$1"; return 0; }
   case ":$PATH:" in *":$HOME/.local/bin:"*) printf 'baluchon' ;; *) printf '%s' "$b" ;; esac
+}
+
+# ---------- « baluchon » tapé dans un nouveau Terminal (Mac, Linux) ----------
+# WHY (passe complète du menu, 01/12) : sur un Mac neuf, ~/.local/bin n'est dans le PATH d'aucun shell, même de
+# connexion ; « baluchon » était introuvable et rien ne le disait. Sur un ordinateur DE CONFIANCE seulement, le menu
+# ajoute un bloc balisé au fichier de connexion du shell (~/.zprofile ; ~/.bash_profile si le shell est bash), comme
+# le font rustup ou Homebrew. Jamais sur un poste invité : on n'écrit pas dans les réglages d'un ordinateur de
+# passage, on y donne le chemin complet. « Partir » (uninstall.sh) retire le bloc ; cc_depart_verifie le relit.
+# Les deux balises sont reprises À L'IDENTIQUE dans uninstall.sh, qui ne lit pas cette bibliothèque.
+CC_PATH_DEBUT='# >>> baluchon >>> (posé par Baluchon pour la commande « baluchon » ; « Partir » le retire)'
+CC_PATH_FIN='# <<< baluchon <<<'
+cc_path_fichiers() {
+  printf '%s\n' "$HOME/.zprofile"
+  case "$(basename "${SHELL:-}")" in bash) printf '%s\n' "$HOME/.bash_profile" ;; esac
+}
+# Pose le bloc là où il manque. Rien si ~/.local/bin est déjà dans le PATH (l'utilisateur l'a réglé lui-même) ou
+# sous Windows (install.ps1 règle le PATH). Rend 1 si un fichier n'a pas pu être écrit.
+cc_path_pose() {
+  [ "${CC_OS:-}" != win32 ] || return 0
+  case ":$PATH:" in *":$HOME/.local/bin:"*) return 0 ;; esac
+  local f r=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && continue
+    {
+      # Un fichier qui ne finit pas par un saut de ligne : on en ajoute un, sinon la balise collerait à sa fin.
+      if [ -s "$f" ] && [ -n "$(tail -c1 "$f" 2>/dev/null)" ]; then printf '\n'; fi
+      printf '%s\n' "$CC_PATH_DEBUT"
+      # shellcheck disable=SC2016  # écrit tel quel : c'est le shell de l'utilisateur qui le développera
+      printf '%s\n' 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+      printf '%s\n' "$CC_PATH_FIN"
+    } >> "$f" 2>/dev/null || r=1
+  done <<< "$(cc_path_fichiers)"
+  return "$r"
+}
+# Les fichiers qui portent encore le bloc (relevé de « Partir »), un par ligne.
+cc_path_restes() {
+  local f
+  for f in "$HOME/.zprofile" "$HOME/.bash_profile"; do
+    grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && printf '%s\n' "$f"
+  done
+  return 0
+}
+
+# ---------- « Configurer ce Mac comme poste distant » : ce que le menu a créé ----------
+# WHY (passe complète du menu, 01/12) : `remote setup-mac` crée ~/.ssh/ccp_agents_ed25519(.pub) et une ligne
+# restreinte dans ~/.ssh/authorized_keys ; « Partir » les laissait tout en disant « Rien ne reste ». On ne peut pas
+# tout effacer à l'aveugle : sur le Mac de l'utilisateur, la clé a pu exister AVANT Baluchon et servir ses agents.
+# Le menu note donc, dans config/.poste-distant, seulement ce que SON appel a créé (« cle », « ligne <blob> ») ;
+# uninstall.sh retire exactement cela, et cc_depart_verifie le relit. Noms de fichiers FIXES : aucun chemin n'est
+# jamais lu dans la note (elle ne peut pas faire effacer autre chose).
+CC_POSTE_CLE="$HOME/.ssh/ccp_agents_ed25519"
+cc_poste_blob() { awk 'NR==1 && $2 ~ /^[A-Za-z0-9+\/=]+$/ {print $2}' "$CC_POSTE_CLE.pub" 2>/dev/null; }
+cc_poste_ligne_presente() { # $1 = blob : la ligne restreinte from=… de ce blob est dans authorized_keys
+  [ -n "$1" ] && grep -F " $1" "$HOME/.ssh/authorized_keys" 2>/dev/null | grep -q '^from="127\.0\.0\.1,::1"'
+}
+# État avant l'appel : « cle » si la clé (ou sa moitié publique) existe, « ligne » si sa ligne est posée.
+cc_poste_etat() {
+  { [ -e "$CC_POSTE_CLE" ] || [ -e "$CC_POSTE_CLE.pub" ]; } && printf 'cle\n'
+  cc_poste_ligne_presente "$(cc_poste_blob)" && printf 'ligne\n'
+  return 0
+}
+# $1 = état d'avant (cc_poste_etat). Ajoute à la note ce qui est apparu depuis.
+cc_poste_noter() {
+  local avant="$1" note="$ROOT/config/.poste-distant" b
+  mkdir -p "$ROOT/config" 2>/dev/null || return 1
+  if ! printf '%s\n' "$avant" | grep -qx cle && [ -e "$CC_POSTE_CLE" ]; then
+    grep -qx cle "$note" 2>/dev/null || printf 'cle\n' >> "$note"
+  fi
+  b="$(cc_poste_blob)"
+  if ! printf '%s\n' "$avant" | grep -qx ligne && cc_poste_ligne_presente "$b"; then
+    grep -qxF "ligne $b" "$note" 2>/dev/null || printf 'ligne %s\n' "$b" >> "$note"
+  fi
+  return 0
 }
 
 # Le périphérique RÉEL du terminal de contrôle (/dev/ttys003, /dev/pts/2…), à défaut /dev/tty. WHY (01/12, « tout
@@ -1266,6 +1351,8 @@ cc_depart_releve() {
   CC_DEP_SERVICES="$(cc_services_trousseau)"
   CC_DEP_HOTES="$(cc_acces_hotes)"
   CC_DEP_CACHES="$(cc_cache_liste)"
+  # Ce que « Configurer ce Mac comme poste distant » a créé (voir cc_poste_noter) : la note part avec le dossier.
+  CC_DEP_POSTE="$(cat "$ROOT/config/.poste-distant" 2>/dev/null)"
 }
 
 # Relit le DISQUE (jamais le code retour d'un effacement) et dit ce qui reste de ce que cc_depart_releve
@@ -1289,7 +1376,7 @@ cc_dossier_a_finir() {
 }
 
 cc_depart_verifie() {
-  local p n f s h nom re lignes="" cf="$HOME/.cloudflared" nl=$'\n' sr nonverif
+  local p n f s h l nom re lignes="" cf="$HOME/.cloudflared" nl=$'\n' sr nonverif
   CC_DEPART_A_FINIR=""
   while IFS= read -r p; do
     [ -n "$p" ] || continue
@@ -1352,6 +1439,15 @@ cc_depart_verifie() {
       done <<< "$CC_DEP_HOTES"
     done
   fi
+  while IFS= read -r f; do
+    [ -n "$f" ] && lignes="${lignes}Le réglage de la commande « baluchon » est encore dans $f.$nl"
+  done <<< "$(cc_path_restes)"
+  while IFS= read -r l; do
+    case "$l" in
+      cle) if [ -e "$CC_POSTE_CLE" ] || [ -e "$CC_POSTE_CLE.pub" ]; then lignes="${lignes}La clé des agents $CC_POSTE_CLE est encore là.$nl"; fi ;;
+      "ligne "*) if cc_poste_ligne_presente "${l#ligne }"; then lignes="${lignes}La ligne de la clé des agents est encore dans ~/.ssh/authorized_keys.$nl"; fi ;;
+    esac
+  done <<< "${CC_DEP_POSTE:-}"
   CC_DEPART_RESTE="$lignes"
   [ -z "$lignes" ]
 }

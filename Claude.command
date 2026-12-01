@@ -58,13 +58,17 @@ versions_str() {
   [ -z "$c" ] || s="${s:+$s · }$c"
   printf '%s' "${s:+$s · }Claude $(ver_str)"
 }
-accounts()    { local d n; for d in "$ROOT"/config/*/; do [ -d "$d" ] || continue; n="$(basename "$d")"; case "$n" in ._*|.*) continue;; esac; echo "$n"; done; }
+# Dossiers de config/ qui appartiennent au portable, jamais des comptes (même liste que
+# RESERVED_PROFILE_NAMES du noyau, core/src/root.rs). `remote` = fichiers ssh de « Parler à mes
+# agents » : lu comme un compte, il faisait basculer le menu et proposer un compte « 1 » vide.
+reserved_name() { case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in remote) return 0;; *) return 1;; esac; }
+accounts()    { local d n; for d in "$ROOT"/config/*/; do [ -d "$d" ] || continue; [ -L "${d%/}" ] && continue; n="$(basename "$d")"; case "$n" in ._*|.*) continue;; esac; reserved_name "$n" && continue; echo "$n"; done; }
 pause_key()   { printf '\n'; gum input --placeholder "Entrée pour revenir" >/dev/null 2>&1 || true; }
 title()       { clear 2>/dev/null || true; gum style --border rounded --border-foreground "$ORANGE" --padding "0 2" --margin "1 0 1 2" --foreground "$ORANGE" --bold "$1"; }
 note()        { gum style --foreground "$DG" --margin "0 0 0 2" "$@"; }
 good()        { gum style --foreground "$OK" --margin "0 0 0 2" "$@"; }
 bad()         { gum style --foreground "$ERRC" --margin "0 0 0 2" "$@"; }
-valid_name()  { case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; *) return 0;; esac; }
+valid_name()  { case "$1" in ''|*[!a-zA-Z0-9_-]*) return 1;; esac; reserved_name "$1" && return 1; return 0; }
 
 # ---------- statut des comptes ----------
 # Sonde complète, bornée par le noyau (≈ 5 s), sous un spinner.
@@ -258,6 +262,8 @@ reindex() {
   while IFS= read -r l; do [ -n "$l" ] && emails+=("$l"); done <<< "$sel"
   for email in "${emails[@]}"; do
     name="$(printf '%s' "${email%%@*}" | tr -c 'a-zA-Z0-9_-' '-' | sed 's/-*$//' | cut -c1-24)"; [ -n "$name" ] || name=compte
+    # « remote@… » donnerait un nom réservé au portable (voir reserved_name) : jamais un compte.
+    if reserved_name "$name"; then name="$name-compte"; fi
     i=2; while [ -d "$ROOT/config/$name" ]; do name="${name%-[0-9]*}-$i"; i=$((i+1)); done
     title "CONNEXION DE $email"
     note "Profil « $name »."
@@ -285,7 +291,7 @@ remove_account() {
   clear 2>/dev/null || true
   local sel; sel="$(choose_account "Supprimer quel compte du portable ?")" || return
   [ -n "$sel" ] || return
-  gum confirm "Supprimer « $sel » (session, historique de ce compte sur le portable) ?" --selected.background "$ORANGE" || return
+  gum confirm "Supprimer « $sel » (session, historique de ce compte sur le portable) ?" --affirmative "Oui" --negative "Non" --selected.background "$ORANGE" || return
   [ -n "${CORE:-}" ] && ccp_core accounts purge "$sel" >/dev/null 2>&1
   rm -rf "${ROOT:?}/config/$sel"
   [ "$(cc_active_profile)" = "$sel" ] && rm -f "$ROOT/ACTIVE"
@@ -375,9 +381,12 @@ tool_office() {
 
 tool_remote_connect() {
   title "PARLER À MES AGENTS (MAC)"
-  note "Connexion à ton Mac par le tunnel Cloudflare (rien à installer sur ce PC)." \
+  note "Connexion à ton Mac par le tunnel Cloudflare (rien à installer sur cet ordinateur)." \
        "1re fois : code de vérification par e-mail (Cloudflare Access), puis mot de passe du Mac."
   ccp_core remote connect
+  # Après Ctrl+C dans ssh ou tmux, le terminal peut rester sans écho : l'invite « Entrée pour revenir » ne se voyait
+  # plus (passe complète du menu, 01/12). On le remet d'aplomb avant de la montrer.
+  stty sane < "${CC_TTY:-/dev/tty}" 2>/dev/null || true
   pause_key
 }
 
@@ -385,18 +394,21 @@ tool_remote_share() {
   title "PARTAGER CE PC AVEC MES AGENTS"
   note "Tes agents du Mac pourront exécuter des commandes sur CE PC tant que cette fenêtre reste ouverte." \
        "Rien n'est installé durablement ; tout est retiré à la fermeture."
-  gum confirm "Le client est d'accord et tu restes devant le PC ?" --selected.background "$ORANGE" || return
+  gum confirm "Le client est d'accord et tu restes devant le PC ?" --affirmative "Oui" --negative "Non" --selected.background "$ORANGE" || return
   ccp_core remote share
   pause_key
 }
 
 tool_remote_setup_mac() {
   title "CONFIGURER CE MAC COMME POSTE DISTANT"
+  # Ce que l'appel crée est noté (config/.poste-distant) pour que « Partir » le retire, et seulement cela.
+  local avant; avant="$(cc_poste_etat)"
   # Sortie du noyau : « ok|ko<TAB>contrôle<TAB>détail » ; rendu ✓ / ✗ lisible.
   ccp_core remote setup-mac | awk -F'\t' -v g=$'\033[32m' -v r=$'\033[31m' -v d=$'\033[2m' -v z=$'\033[0m' '
     $1=="ok" {printf "  %s✓%s %-20s %s%s%s\n", g, z, $2, d, $3, z; next}
     $1=="ko" {printf "  %s✗%s %-20s %s\n", r, z, $2, $3; next}
     {print "  " $0}'
+  cc_poste_noter "$avant" || true
   pause_key
 }
 
@@ -408,7 +420,8 @@ menu_tools() {
       items+=("💿  Installer des logiciels (Chrome, Firefox, LibreOffice, WinRAR…)" "📎  Installer Microsoft Office (version au choix)" "🤝  Partager ce PC avec les agents de mon Mac")
     fi
     items+=("💬  Parler à mes agents (Mac)")
-    [ "$CC_OS" = darwin ] && items+=("🛠  Configurer ce Mac comme poste distant")
+    # Ouvre CE Mac aux agents (clé, ligne authorized_keys) : seulement sur un Mac de confiance, jamais chez un client.
+    [ "$CC_OS" = darwin ] && [ "$(host_trust)" = trusted ] && items+=("🛠  Configurer ce Mac comme poste distant")
     items+=("←  Retour")
     local c; c="$(gum choose --header "Outils" --cursor "❯ " --cursor.foreground "$ORANGE" "${items[@]}")" || return
     case "$c" in
@@ -437,12 +450,12 @@ menu_update() {
 
 do_wipe() {
   clear 2>/dev/null || true
-  if gum confirm "Tout déconnecter et effacer les sessions de ce portable ?" --selected.background "$ORANGE"; then
+  if gum confirm "Tout déconnecter et effacer les sessions de ce portable ?" --affirmative "Oui, tout déconnecter" --negative "Non" --selected.background "$ORANGE"; then
     local wrc=0; cc_wipe || wrc=$?
     case "$wrc" in
       0) good "✓ Effacé (Trousseau compris). Révoque les jetons sur claude.ai si la clé a été perdue." ;;
-      2) bad "Effacé, mais une session Claude restait ouverte : ferme-la, puis refais « Tout effacer »." ;;
-      3) bad "⚠ Trousseau verrouillé ou inaccessible : l'effacement n'est pas terminé (la note dit ce qui a été fait). Déverrouille-le, puis refais « Tout effacer »."
+      2) bad "Effacé, mais une session Claude restait ouverte : ferme-la, puis refais « Tout déconnecter »." ;;
+      3) bad "⚠ Trousseau verrouillé ou inaccessible : l'effacement n'est pas terminé (la note dit ce qui a été fait). Déverrouille-le, puis refais « Tout déconnecter »."
          printf '%s\n' "$CC_WIPE_NOTE" | sed 's/^/  /'
          read -r -p "  Entrée pour revenir au menu… " _ < /dev/tty 2>/dev/null || sleep 8 ;;
       *) bad "⚠ Effacement INCOMPLET : ce qui reste est utilisable."
@@ -486,7 +499,12 @@ quit_wizard() {
       *) bad "Effacement INCOMPLET des connexions : supprime à la main le dossier $ROOT/config avant de partir." ;;
     esac
   fi
-  gum style --foreground "$ORANGE" --bold --margin "1 0 1 2" "À bientôt 👋"
+  gum style --foreground "$ORANGE" --bold --margin "1 0 0 2" "À bientôt 👋"
+  # Comment revenir (passe complète du menu, 01/12 : « Quitter » ne le disait pas, et « baluchon » était introuvable).
+  local cmd; cmd="$(cc_commande_menu "$ROOT/Claude.command")"
+  if [ "$cmd" != baluchon ] && [ -n "$(cc_path_restes)" ]; then cmd="baluchon   (dans une nouvelle fenêtre du Terminal)"; fi
+  note "Pour rouvrir ce menu, tape :  $cmd"
+  printf '\n'
   # Ouvert depuis le lien d'installation (BALUCHON_DEPUIS_LIEN=1, posé par cc_open_menu), le menu est un
   # ENFANT de l'installeur : on rend la main à qui l'a lancé, qui finit son travail (messages, nettoyage).
   # Remplacé par un shell, il le coincerait dans un shell de connexion imbriqué.
@@ -566,6 +584,9 @@ clear 2>/dev/null || true
 cc_ensure_binary
 cc_ensure_core 2>/dev/null || cc_log "mode dégradé : baluchon-core indisponible"
 ask_host_trust
+# Ordinateur de confiance : « baluchon » doit marcher dans un nouveau Terminal (voir cc_path_pose). Jamais chez un
+# invité. Un échec d'écriture ne bloque rien : « Quitter » donne alors le chemin complet.
+if [ "$(host_trust)" = trusted ]; then cc_path_pose || cc_log "PATH : réglage de la commande baluchon non écrit" 2>/dev/null || true; fi
 # Poste invité : fermer la fenêtre (croix, SIGHUP) ou tuer le wizard (SIGTERM)
 # doit effacer les connexions comme « Quitter ». quit_wizard désarme ce piège et
 # fait sa propre purge, qui affiche le résultat. Les sous-shells ( ) et $( ) ne
@@ -616,7 +637,12 @@ while true; do
     best=""; [ -n "${CORE:-}" ] && best="$("$CORE" --root "$ROOT" accounts best 2>/dev/null | tr -d '\r\n')"
     active="$(cc_active_profile)"
     [ -n "$best" ] && items+=("▶  Lancer le compte recommandé ($best)")
-    { [ -z "$best" ] || [ "$best" != "$active" ]; } && items+=("▶  Lancer le compte par défaut ($active)")
+    # Seulement si ce compte EXISTE : sans fichier ACTIVE, cc_active_profile rend « 1 », et lancer
+    # un compte absent en créait un vide (passe complète du menu, 01/12).
+    if [ -d "$ROOT/config/$active" ] && ! reserved_name "$active" \
+       && { [ -z "$best" ] || [ "$best" != "$active" ]; }; then
+      items+=("▶  Lancer le compte par défaut ($active)")
+    fi
     items+=("↪  Lancer un autre compte" "👤  Comptes…" "🧰  Outils…" "🔄  Actualiser les statuts" "⬆  Mettre à jour…" "🗑  Tout déconnecter")
     [ "$leave_bottom" = 1 ] && items+=("$LEAVE_LABEL")
     items+=("✕  Quitter")

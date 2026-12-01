@@ -605,7 +605,8 @@ pub fn discover_table(
     }
     let dim = |s: &str| paint(&truncate(s, width), Paint::Dim, color);
     out.push_str(&dim(
-        "Forfait d'après les identifiants locaux (peut être périmé) : `accounts status` le vérifie en ligne.",
+        // Lu dans le menu (Réindexer) : pas de nom de commande, le geste du menu (passe complète du menu Mac, 01/12).
+        "Forfait d'après les identifiants locaux (peut être périmé) : « Actualiser les statuts » le vérifie en ligne.",
     ));
     out.push('\n');
     out.push_str(&dim("Lecture seule : rien n'est copié ni renouvelé."));

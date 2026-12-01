@@ -19,8 +19,8 @@ use crate::root::Root;
 use crate::util::run_bounded;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 const MANIFEST: &str = "INSTALLED";
 
@@ -257,10 +257,118 @@ fn noexec_copy(env: &Env, inst: &Installed, asset: &Asset) -> std::io::Result<In
     Ok(Installed { exe: dest, dir })
 }
 
+// ------------------------------------------------------------ connexion Access lisible
+
+/// Une ligne de la sortie d'erreur de `cloudflared access login` : `Some(texte à montrer)` ou `None` (jetée).
+/// WHY (passe complète du menu Mac, 01/12) : sous la consigne française, cloudflared écrit en anglais « A browser
+/// window should have opened… », « If the browser failed to open… » et des « INF Waiting for login... » horodatés,
+/// qu'on lit comme des erreurs. Même règle que le filtre des amorces : l'adresse à ouvrir (si le navigateur ne
+/// s'ouvre pas) et les vraies erreurs restent, le reste est jeté.
+pub fn ligne_de_connexion(ligne: &str) -> Option<String> {
+    let t = ligne.trim();
+    if t.starts_with("https://") {
+        return Some(format!("    {t}\n\n"));
+    }
+    if t.contains("browser failed to open") {
+        return None;
+    }
+    let bas = t.to_ascii_lowercase();
+    if t.contains(" ERR ") || bas.contains("error") || bas.contains("failed") {
+        return Some(format!("    {t}\n"));
+    }
+    None
+}
+
+/// Un jeton Access valable est-il déjà rangé pour `application` ? Silencieux (rien n'est affiché, le jeton est
+/// lu puis oublié), borné à 30 s.
+pub fn jeton_access_present(cf: &Path, application: &str) -> bool {
+    let mut c = Command::new(cf);
+    c.arg("access")
+        .arg("token")
+        .arg(format!("-app={application}"));
+    run_bounded(&mut c, None, Duration::from_secs(30)).is_ok_and(|o| {
+        o.status.is_some_and(|s| s.success())
+            && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+    })
+}
+
+/// `cloudflared access login` pour `application` : la sortie standard (le jeton) est JETÉE, la sortie d'erreur
+/// passe ligne à ligne par `ligne_de_connexion` (l'adresse paraît dès que cloudflared l'écrit). Passé `delai`,
+/// cloudflared est arrêté et la connexion vaut échec. Rend vrai si la connexion a abouti.
+pub fn connexion_access_lisible(cf: &Path, application: &str, delai: Duration) -> bool {
+    let mut c = Command::new(cf);
+    c.args(["access", "login", "--quiet", "--auto-close"])
+        .arg(application)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let Ok(mut enfant) = c.spawn() else {
+        return false;
+    };
+    let lecteur = enfant.stderr.take().map(|e| {
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            for l in std::io::BufReader::new(e)
+                .lines()
+                .map_while(std::result::Result::ok)
+            {
+                if let Some(m) = ligne_de_connexion(&l) {
+                    let mut s = std::io::stderr().lock();
+                    let _ = s.write_all(m.as_bytes());
+                    let _ = s.flush();
+                }
+            }
+        })
+    });
+    let debut = Instant::now();
+    let abouti = loop {
+        match enfant.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) if debut.elapsed() >= delai => {
+                let _ = enfant.kill();
+                let _ = enfant.wait();
+                break false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => break false,
+        }
+    };
+    if let Some(h) = lecteur {
+        let _ = h.join();
+    }
+    abouti
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::download::testing::*;
     use super::*;
+
+    /// Les lignes réelles relevées sur la VM le 01/12 (passe complète du menu, « Parler à mes agents »).
+    #[test]
+    fn la_connexion_ne_montre_que_l_adresse_et_les_vraies_erreurs() {
+        assert_eq!(
+            ligne_de_connexion("A browser window should have opened at the following URL:"),
+            None
+        );
+        assert_eq!(
+            ligne_de_connexion("If the browser failed to open, please visit the URL above directly in your browser."),
+            None
+        );
+        assert_eq!(
+            ligne_de_connexion("2026-12-01T18:02:11Z INF Waiting for login..."),
+            None
+        );
+        assert_eq!(
+            ligne_de_connexion("https://ssh-mac.example/cdn-cgi/access/cli?aud=x"),
+            Some("    https://ssh-mac.example/cdn-cgi/access/cli?aud=x\n\n".into())
+        );
+        assert!(
+            ligne_de_connexion("2026-12-01T18:02:11Z ERR failed to find Access application")
+                .is_some()
+        );
+        assert!(ligne_de_connexion("error: request timed out").is_some());
+    }
 
     fn raw_asset(tag: &'static str, body: &[u8]) -> (Asset, String) {
         let sha: &'static str = Box::leak(sha_of(body).into_boxed_str());

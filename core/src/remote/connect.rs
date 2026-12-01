@@ -23,6 +23,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// Ce que `connect` et `sessions` partagent.
 pub struct Deps<'a> {
@@ -405,8 +406,37 @@ fn exit_code_of(st: std::process::ExitStatus) -> i32 {
     }
 }
 
+/// Délai laissé à la connexion Access (page du navigateur, code reçu par e-mail).
+const DELAI_CONNEXION_ACCESS: Duration = Duration::from_secs(600);
+
+/// Connexion Access AVANT ssh, si aucun jeton n'est rangé pour le Mac. WHY (passe complète du menu Mac, 01/12) :
+/// laissée au `ProxyCommand`, la connexion affichait les consignes anglaises de cloudflared (« A browser window
+/// should have opened… ») sous le titre français. Faite ici, elle passe par `connexion_access_lisible` ; ssh trouve
+/// ensuite le jeton et `access ssh` n'a plus rien à dire. Un échec n'arrête rien : ssh retentera lui-même et dira
+/// pourquoi. Jamais en essai (cloudflared de remplacement sans `access token`) : `CCP_SANS_PRECONNEXION=1`.
+fn preconnexion_access(p: &Prepared) {
+    if std::env::var_os("CCP_SANS_PRECONNEXION").is_some_and(|v| v == "1") {
+        return;
+    }
+    let application = format!("https://{}", p.target.host);
+    if cloudflared::jeton_access_present(&p.cloudflared.exe, &application) {
+        return;
+    }
+    eprintln!(
+        "  Connexion à ton Mac ({}) : ton navigateur va s'ouvrir. Connecte-toi, puis reviens dans cette fenêtre.",
+        p.target.host
+    );
+    eprintln!("  (Si le navigateur ne s'ouvre pas, ouvre l'adresse affichée ci-dessous.)\n");
+    let _ = cloudflared::connexion_access_lisible(
+        &p.cloudflared.exe,
+        &application,
+        DELAI_CONNEXION_ACCESS,
+    );
+}
+
 /// Session interactive : ssh garde le terminal. Renvoie son code de sortie brut.
 pub fn run_interactive(p: &Prepared, session: Option<&str>) -> Result<i32> {
+    preconnexion_access(p);
     let force_tty = !std::io::stdin().is_terminal();
     let args = connect_args(p, session, force_tty)?;
     let mut cmd = command_for(p, &args);
@@ -428,6 +458,7 @@ pub fn run_interactive(p: &Prepared, session: Option<&str>) -> Result<i32> {
 /// Lance ssh et renvoie (code, stdout). Le terminal reste à ssh pour le mot de passe
 /// (il le lit sur /dev/tty ou la console, jamais sur stdout) et pour ses messages.
 pub fn run_capture(p: &Prepared) -> Result<(i32, String)> {
+    preconnexion_access(p);
     let args = sessions_args(p);
     let mut cmd = command_for(p, &args);
     cmd.stdout(Stdio::piped());

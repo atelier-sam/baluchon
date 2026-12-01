@@ -68,7 +68,15 @@ pub fn to_windows_path(input: &str) -> String {
     input.to_string()
 }
 
-/// Nom de profil validé : jamais de séparateur, de `..` ni de point initial.
+/// Dossiers de `config/` qui appartiennent au portable lui-même et ne sont JAMAIS des comptes.
+/// `remote` : fichiers ssh de « Parler à mes agents » (`remote/connect.rs`). Passe complète du
+/// menu Mac du 01/12 : ce dossier était lu comme un compte, le menu basculait en mode comptes et
+/// « Lancer le compte par défaut (1) » créait un profil vide. Comparaison sans casse : le disque
+/// d'un Mac ou d'une clé exFAT ne distingue pas `Remote` de `remote`.
+/// Même liste dans le wizard : `reserved_name` de `Claude.command`.
+pub const RESERVED_PROFILE_NAMES: &[&str] = &["remote"];
+
+/// Nom de profil validé : jamais de séparateur, de `..` ni de point initial, jamais un nom réservé.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Profile(String);
 
@@ -81,6 +89,14 @@ impl Profile {
             || s.chars().any(|c| c.is_control());
         if bad {
             return Err(CcpError::Usage(format!("nom de profil invalide : « {s} »")));
+        }
+        if RESERVED_PROFILE_NAMES
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(s))
+        {
+            return Err(CcpError::Usage(format!(
+                "« {s} » est réservé au portable, choisis un autre nom de compte"
+            )));
         }
         Ok(Profile(s.to_string()))
     }
@@ -395,7 +411,9 @@ mod tests {
 
     #[test]
     fn profile_names_are_validated() {
-        for bad in ["", ".", "..", ".x", "a/b", "a\\b", "a:b", "a\0b"] {
+        for bad in [
+            "", ".", "..", ".x", "a/b", "a\\b", "a:b", "a\0b", "remote", "Remote", "REMOTE",
+        ] {
             assert!(Profile::parse(bad).is_err(), "{bad:?}");
         }
         for good in ["1", "compte-pro-longue-duree", "mon compte", "a.b", "é"] {
@@ -406,7 +424,9 @@ mod tests {
     #[test]
     fn list_profiles_sorts_numbers_first_and_skips_hidden() {
         let t = tempfile::tempdir().unwrap();
-        for d in ["10", "2", "1", "zeta", "alpha", ".cache", "._junk"] {
+        for d in [
+            "10", "2", "1", "zeta", "alpha", ".cache", "._junk", "remote",
+        ] {
             std::fs::create_dir_all(t.path().join("config").join(d)).unwrap();
         }
         std::fs::write(t.path().join("config").join("fichier"), b"x").unwrap();

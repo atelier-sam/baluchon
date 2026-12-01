@@ -239,13 +239,17 @@ installer() {
   # Sous Windows, install.ps1 pose les commandes .cmd, règle le PATH et dit lui-même la suite.
   [ "$CC_OS" != win32 ] || exit "$menu_rc"
 
+  # Le menu a réglé le PATH sur un ordinateur de confiance (cc_path_pose) : « baluchon » marche dans une nouvelle
+  # fenêtre. Sinon (invité, ou écriture refusée) : le chemin complet, qui marche partout, plutôt qu'une commande
+  # à recopier dans un fichier de réglages (passe complète du menu, 01/12).
   case ":$PATH:" in
     *":$BINDIR:"*) ok "Tout est prêt. Tape :  baluchon" ;;
     *)
-      rc="$HOME/.zshrc"; [ -n "${BASH_VERSION:-}" ] && [ "$(basename "${SHELL:-}")" = bash ] && rc="$HOME/.bashrc"
-      printf '\n\033[33m⚠ Ajoute %s à ton PATH :\033[0m\n' "$BINDIR"
-      printf "   echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> %s && source %s\n" "$rc" "$rc"
-      printf '\033[36mEnsuite, tape :  baluchon\033[0m\n'
+      if [ -n "$(cc_path_restes 2>/dev/null)" ]; then
+        ok "Tout est prêt. Dans une nouvelle fenêtre du Terminal, tape :  baluchon"
+      else
+        printf '\033[36mPour rouvrir le menu, tape :  %s\033[0m\n' "$BINDIR/baluchon"
+      fi
       ;;
   esac
 
