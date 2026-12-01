@@ -1172,22 +1172,36 @@ cc_commande_menu() {
 # Les deux balises sont reprises À L'IDENTIQUE dans uninstall.sh, qui ne lit pas cette bibliothèque.
 CC_PATH_DEBUT='# >>> baluchon >>> (posé par Baluchon pour la commande « baluchon » ; « Partir » le retire)'
 CC_PATH_FIN='# <<< baluchon <<<'
+# WHY le fichier de bash choisi parmi trois (revue du 01/12) : bash de connexion lit le PREMIER qui existe de
+# ~/.bash_profile, ~/.bash_login, ~/.profile. Créer ~/.bash_profile sur un Linux qui n'a que ~/.profile ferait que
+# bash cesse de lire ~/.profile, donc tous les réglages de l'utilisateur. On écrit dans celui qu'il lit déjà.
+CC_PATH_TOUS="$HOME/.zprofile $HOME/.bash_profile $HOME/.bash_login $HOME/.profile"
+# ~/.zprofile : sous zsh, et toujours sur un Mac (le Terminal ouvre zsh par défaut, même si $SHELL dit autre chose
+# pour ce compte) ; jamais créé sur un Linux en bash, où il n'aurait rien à faire.
 cc_path_fichiers() {
-  printf '%s\n' "$HOME/.zprofile"
-  case "$(basename "${SHELL:-}")" in bash) printf '%s\n' "$HOME/.bash_profile" ;; esac
+  if [ "${CC_OS:-}" = darwin ] || [ "$(basename "${SHELL:-}")" = zsh ]; then printf '%s\n' "$HOME/.zprofile"; fi
+  case "$(basename "${SHELL:-}")" in
+    bash)
+      local f
+      for f in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [ -e "$f" ]; then printf '%s\n' "$f"; return 0; fi
+      done
+      printf '%s\n' "$HOME/.bash_profile" ;;
+  esac
 }
 # Pose le bloc là où il manque. Rien si ~/.local/bin est déjà dans le PATH (l'utilisateur l'a réglé lui-même) ou
 # sous Windows (install.ps1 règle le PATH). Rend 1 si un fichier n'a pas pu être écrit.
 cc_path_pose() {
   [ "${CC_OS:-}" != win32 ] || return 0
   case ":$PATH:" in *":$HOME/.local/bin:"*) return 0 ;; esac
-  local f r=0
+  local f r=0 nl
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && continue
+    # Un fichier qui ne finit pas par un saut de ligne : on en ajoute un, sinon la balise collerait à sa fin.
+    nl=''; if [ -s "$f" ] && [ -n "$(tail -c1 "$f" 2>/dev/null)" ]; then nl=1; fi
     {
-      # Un fichier qui ne finit pas par un saut de ligne : on en ajoute un, sinon la balise collerait à sa fin.
-      if [ -s "$f" ] && [ -n "$(tail -c1 "$f" 2>/dev/null)" ]; then printf '\n'; fi
+      [ -z "$nl" ] || printf '\n'
       printf '%s\n' "$CC_PATH_DEBUT"
       # shellcheck disable=SC2016  # écrit tel quel : c'est le shell de l'utilisateur qui le développera
       printf '%s\n' 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
@@ -1199,7 +1213,7 @@ cc_path_pose() {
 # Les fichiers qui portent encore le bloc (relevé de « Partir »), un par ligne.
 cc_path_restes() {
   local f
-  for f in "$HOME/.zprofile" "$HOME/.bash_profile"; do
+  for f in $CC_PATH_TOUS; do
     grep -qF "$CC_PATH_DEBUT" "$f" 2>/dev/null && printf '%s\n' "$f"
   done
   return 0
@@ -1209,13 +1223,21 @@ cc_path_restes() {
 # WHY (passe complète du menu, 01/12) : `remote setup-mac` crée ~/.ssh/ccp_agents_ed25519(.pub) et une ligne
 # restreinte dans ~/.ssh/authorized_keys ; « Partir » les laissait tout en disant « Rien ne reste ». On ne peut pas
 # tout effacer à l'aveugle : sur le Mac de l'utilisateur, la clé a pu exister AVANT Baluchon et servir ses agents.
-# Le menu note donc, dans config/.poste-distant, seulement ce que SON appel a créé (« cle », « ligne <blob> ») ;
+# Le menu note donc, dans config/.poste-distant, seulement ce que SON appel a créé (« cle <blob> », « ligne <blob> ») ;
 # uninstall.sh retire exactement cela, et cc_depart_verifie le relit. Noms de fichiers FIXES : aucun chemin n'est
 # jamais lu dans la note (elle ne peut pas faire effacer autre chose).
+# WHY le blob dans « cle » (revue du 01/12) : le portable voyage. Configuré sur le Mac A puis « Partir » sur le Mac B,
+# une note « cle » nue aurait effacé la clé des agents du Mac B (même nom fixe). Le blob est aléatoire à chaque
+# génération : la clé n'est effacée que si sa moitié publique porte EXACTEMENT celui que l'appel a créé.
 CC_POSTE_CLE="$HOME/.ssh/ccp_agents_ed25519"
-cc_poste_blob() { awk 'NR==1 && $2 ~ /^[A-Za-z0-9+\/=]+$/ {print $2}' "$CC_POSTE_CLE.pub" 2>/dev/null; }
-cc_poste_ligne_presente() { # $1 = blob : la ligne restreinte from=… de ce blob est dans authorized_keys
-  [ -n "$1" ] && grep -F " $1" "$HOME/.ssh/authorized_keys" 2>/dev/null | grep -q '^from="127\.0\.0\.1,::1"'
+# Options EXACTES de la ligne que pose `remote setup-mac` (KEY_OPTIONS de core/src/remote/setup_mac.rs).
+CC_POSTE_OPTIONS='from="127.0.0.1,::1",no-agent-forwarding,no-X11-forwarding'
+cc_poste_blob() { [ -L "$CC_POSTE_CLE.pub" ] || awk 'NR==1 && $2 ~ /^[A-Za-z0-9+\/=]+$/ {print $2}' "$CC_POSTE_CLE.pub" 2>/dev/null; }
+# $1 = blob : la ligne restreinte de ce blob est dans authorized_keys. Champs comparés EN ENTIER (options, clé) :
+# une autre entrée dont le commentaire contiendrait le blob n'est jamais prise pour la nôtre. Même prédicat
+# dans uninstall.sh.
+cc_poste_ligne_presente() {
+  [ -n "$1" ] && awk -v o="$CC_POSTE_OPTIONS" -v b="$1" '$1==o && $3==b {f=1} END {exit !f}' "$HOME/.ssh/authorized_keys" 2>/dev/null
 }
 # État avant l'appel : « cle » si la clé (ou sa moitié publique) existe, « ligne » si sa ligne est posée.
 cc_poste_etat() {
@@ -1223,18 +1245,30 @@ cc_poste_etat() {
   cc_poste_ligne_presente "$(cc_poste_blob)" && printf 'ligne\n'
   return 0
 }
-# $1 = état d'avant (cc_poste_etat). Ajoute à la note ce qui est apparu depuis.
+# La note peut-elle s'écrire ? Vérifié AVANT `remote setup-mac` : jamais de changement dans ~/.ssh qui ne serait pas noté.
+cc_poste_note_prete() {
+  local note="$ROOT/config/.poste-distant"
+  [ ! -L "$ROOT/config" ] && mkdir -p "$ROOT/config" 2>/dev/null && [ -w "$ROOT/config" ] || return 1
+  if [ -e "$note" ] || [ -L "$note" ]; then [ -f "$note" ] && [ ! -L "$note" ] && [ -w "$note" ]; fi
+}
+# $1 = état d'avant (cc_poste_etat). Ajoute à la note ce qui est apparu depuis. Rend 1 si ce qui a été créé n'a pas
+# pu être noté (« Partir » ne le saurait pas) : l'appelant le dit. La note n'est jamais suivie à travers un lien,
+# ni écrite si elle n'est pas un fichier ordinaire (une FIFO bloquerait « Partir »).
 cc_poste_noter() {
-  local avant="$1" note="$ROOT/config/.poste-distant" b
+  local avant="$1" note="$ROOT/config/.poste-distant" b r=0
+  [ ! -L "$ROOT/config" ] || return 1
   mkdir -p "$ROOT/config" 2>/dev/null || return 1
-  if ! printf '%s\n' "$avant" | grep -qx cle && [ -e "$CC_POSTE_CLE" ]; then
-    grep -qx cle "$note" 2>/dev/null || printf 'cle\n' >> "$note"
+  if [ -e "$note" ] || [ -L "$note" ]; then
+    { [ -f "$note" ] && [ ! -L "$note" ]; } || return 1
   fi
   b="$(cc_poste_blob)"
-  if ! printf '%s\n' "$avant" | grep -qx ligne && cc_poste_ligne_presente "$b"; then
-    grep -qxF "ligne $b" "$note" 2>/dev/null || printf 'ligne %s\n' "$b" >> "$note"
+  if ! printf '%s\n' "$avant" | grep -qx cle && [ -n "$b" ] && [ -f "$CC_POSTE_CLE" ] && [ ! -L "$CC_POSTE_CLE" ]; then
+    grep -qxF "cle $b" "$note" 2>/dev/null || printf 'cle %s\n' "$b" >> "$note" || r=1
   fi
-  return 0
+  if ! printf '%s\n' "$avant" | grep -qx ligne && cc_poste_ligne_presente "$b"; then
+    grep -qxF "ligne $b" "$note" 2>/dev/null || printf 'ligne %s\n' "$b" >> "$note" || r=1
+  fi
+  return "$r"
 }
 
 # Le périphérique RÉEL du terminal de contrôle (/dev/ttys003, /dev/pts/2…), à défaut /dev/tty. WHY (01/12, « tout
@@ -1444,7 +1478,7 @@ cc_depart_verifie() {
   done <<< "$(cc_path_restes)"
   while IFS= read -r l; do
     case "$l" in
-      cle) if [ -e "$CC_POSTE_CLE" ] || [ -e "$CC_POSTE_CLE.pub" ]; then lignes="${lignes}La clé des agents $CC_POSTE_CLE est encore là.$nl"; fi ;;
+      "cle "*) if [ -n "${l#cle }" ] && [ "$(cc_poste_blob)" = "${l#cle }" ]; then lignes="${lignes}La clé des agents $CC_POSTE_CLE est encore là.$nl"; fi ;;
       "ligne "*) if cc_poste_ligne_presente "${l#ligne }"; then lignes="${lignes}La ligne de la clé des agents est encore dans ~/.ssh/authorized_keys.$nl"; fi ;;
     esac
   done <<< "${CC_DEP_POSTE:-}"

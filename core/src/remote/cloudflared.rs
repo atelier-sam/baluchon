@@ -273,7 +273,13 @@ pub fn ligne_de_connexion(ligne: &str) -> Option<String> {
         return None;
     }
     let bas = t.to_ascii_lowercase();
-    if t.contains(" ERR ") || bas.contains("error") || bas.contains("failed") {
+    // « unable » : diagnostics d'échec de cloudflared qui ne disent ni error ni failed (jeton d'application vide,
+    // application introuvable ; cmd/cloudflared/access/cmd.go), à garder (revue du 01/12).
+    if t.contains(" ERR ")
+        || bas.contains("error")
+        || bas.contains("failed")
+        || bas.contains("unable")
+    {
         return Some(format!("    {t}\n"));
     }
     None
@@ -292,51 +298,103 @@ pub fn jeton_access_present(cf: &Path, application: &str) -> bool {
     })
 }
 
+/// Issue de `connexion_access_lisible`. Seules `Faite` et `Echec` laissent l'appelant continuer : après un délai
+/// dépassé ou une annulation, lancer ssh rouvrirait la connexion Access par son proxy (deux connexions, revue du
+/// 01/12) ; `Echec` (cloudflared a répondu non, par exemple un hôte sans application Access) laisse ssh le dire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnexionAccess {
+    Faite,
+    Echec,
+    Delai,
+    /// Ctrl+C, fenêtre fermée ou arrêt pendant la connexion.
+    Annulee,
+}
+
 /// `cloudflared access login` pour `application` : la sortie standard (le jeton) est JETÉE, la sortie d'erreur
 /// passe ligne à ligne par `ligne_de_connexion` (l'adresse paraît dès que cloudflared l'écrit). Passé `delai`,
-/// cloudflared est arrêté et la connexion vaut échec. Rend vrai si la connexion a abouti.
-pub fn connexion_access_lisible(cf: &Path, application: &str, delai: Duration) -> bool {
+/// cloudflared est arrêté (`Delai`).
+/// WHY la lecture en octets : une ligne non UTF-8 arrêtait `lines()` et les suivantes (l'adresse) étaient perdues.
+/// WHY l'attente bornée du fil de lecture : s'il est bloqué sur une sortie d'erreur saturée (tube que personne ne
+/// lit), un `join` nu attendrait sans fin alors que cloudflared est déjà arrêté ; il est alors abandonné.
+/// WHY SIGINT remis par défaut dans l'enfant : l'appelant peut l'ignorer (`run::sig::install`), et un « ignoré »
+/// passe à l'enfant à l'`exec` : Ctrl+C n'aurait plus annulé la connexion.
+pub fn connexion_access_lisible(cf: &Path, application: &str, delai: Duration) -> ConnexionAccess {
     let mut c = Command::new(cf);
     c.args(["access", "login", "--quiet", "--auto-close"])
         .arg(application)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY : entre fork et exec, seul `signal` (async-signal-safe) est appelé.
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+    }
     let Ok(mut enfant) = c.spawn() else {
-        return false;
+        return ConnexionAccess::Echec;
     };
-    let lecteur = enfant.stderr.take().map(|e| {
+    let (fini_tx, fini_rx) = std::sync::mpsc::channel::<()>();
+    if let Some(e) = enfant.stderr.take() {
         std::thread::spawn(move || {
             use std::io::{BufRead, Write};
-            for l in std::io::BufReader::new(e)
-                .lines()
-                .map_while(std::result::Result::ok)
-            {
-                if let Some(m) = ligne_de_connexion(&l) {
-                    let mut s = std::io::stderr().lock();
-                    let _ = s.write_all(m.as_bytes());
-                    let _ = s.flush();
+            let mut lecteur = std::io::BufReader::new(e);
+            let mut octets = Vec::new();
+            loop {
+                octets.clear();
+                match lecteur.read_until(b'\n', &mut octets) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if let Some(m) = ligne_de_connexion(&String::from_utf8_lossy(&octets)) {
+                            let mut s = std::io::stderr().lock();
+                            let _ = s.write_all(m.as_bytes());
+                            let _ = s.flush();
+                        }
+                    }
                 }
             }
-        })
-    });
+            let _ = fini_tx.send(());
+        });
+    }
     let debut = Instant::now();
-    let abouti = loop {
+    let issue = loop {
         match enfant.try_wait() {
-            Ok(Some(st)) => break st.success(),
+            Ok(Some(st)) => break issue_de(st),
             Ok(None) if debut.elapsed() >= delai => {
                 let _ = enfant.kill();
                 let _ = enfant.wait();
-                break false;
+                break ConnexionAccess::Delai;
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(_) => break false,
+            Err(_) => break ConnexionAccess::Echec,
         }
     };
-    if let Some(h) = lecteur {
-        let _ = h.join();
+    // Sans fil (sortie d'erreur non prise), l'envoyeur est déjà tombé : `recv_timeout` rend aussitôt.
+    let _ = fini_rx.recv_timeout(Duration::from_secs(2));
+    issue
+}
+
+/// Statut de sortie de cloudflared → issue. Tué par SIGINT, SIGHUP ou SIGTERM = annulée.
+fn issue_de(st: std::process::ExitStatus) -> ConnexionAccess {
+    if st.success() {
+        return ConnexionAccess::Faite;
     }
-    abouti
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if matches!(
+            st.signal(),
+            Some(libc::SIGINT | libc::SIGHUP | libc::SIGTERM)
+        ) {
+            return ConnexionAccess::Annulee;
+        }
+    }
+    ConnexionAccess::Echec
 }
 
 #[cfg(test)]
@@ -562,6 +620,49 @@ mod tests {
         fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p
+    }
+
+    /// Revue du 01/12 : les quatre issues de la connexion Access, et une ligne non UTF-8 qui n'arrête plus la
+    /// lecture (l'adresse qui suit reste lue ; le fil finit, l'appel rend).
+    #[cfg(unix)]
+    #[test]
+    fn la_connexion_access_distingue_faite_echec_delai_et_annulation() {
+        let court = Duration::from_secs(20);
+        let t = tempfile::tempdir().unwrap();
+        let cf = script(
+            t.path(),
+            r"printf '\377\376 octets\nhttps://mac.example/cdn-cgi/access/cli\n' >&2; exit 0",
+        );
+        assert_eq!(
+            connexion_access_lisible(&cf, "https://mac.example", court),
+            ConnexionAccess::Faite
+        );
+        let t = tempfile::tempdir().unwrap();
+        let cf = script(
+            t.path(),
+            "echo 'ERR unable to find Access application' >&2; exit 1",
+        );
+        assert_eq!(
+            connexion_access_lisible(&cf, "https://mac.example", court),
+            ConnexionAccess::Echec
+        );
+        let t = tempfile::tempdir().unwrap();
+        let cf = script(t.path(), "exec sleep 30");
+        let debut = Instant::now();
+        assert_eq!(
+            connexion_access_lisible(&cf, "https://mac.example", Duration::from_millis(500)),
+            ConnexionAccess::Delai
+        );
+        assert!(
+            debut.elapsed() < Duration::from_secs(10),
+            "le délai borne l'attente"
+        );
+        let t = tempfile::tempdir().unwrap();
+        let cf = script(t.path(), "kill -INT $$; sleep 5");
+        assert_eq!(
+            connexion_access_lisible(&cf, "https://mac.example", court),
+            ConnexionAccess::Annulee
+        );
     }
 
     #[cfg(unix)]

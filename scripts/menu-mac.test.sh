@@ -59,8 +59,17 @@ egal "C1. avant : ni clé ni ligne" "" "$avant"
 # Ce que fait `remote setup-mac` (core/src/remote/setup_mac.rs) : la clé, puis la ligne restreinte.
 printf 'cle-privee\n' > "$CC_POSTE_CLE"; printf 'ssh-ed25519 AAAANEUVE ccp-agents\n' > "$CC_POSTE_CLE.pub"
 printf 'from="127.0.0.1,::1",no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAANEUVE ccp-agents\n' >> "$HOME/.ssh/authorized_keys"
+# Une AUTRE entrée restreinte dont le commentaire contient le blob : jamais prise pour la nôtre (revue du 01/12).
+AUTRE='from="127.0.0.1,::1",no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAAUTRE note-AAAANEUVE'
+printf '%s\n' "$AUTRE" >> "$HOME/.ssh/authorized_keys"
 cc_poste_noter "$avant"; cc_poste_noter "$avant"
-egal "C2. la note dit la clé et la ligne créées, une fois chacune" "cle|ligne AAAANEUVE" "$(paste -sd'|' "$ROOT/config/.poste-distant")"
+egal "C2. la note dit la clé (par son blob) et la ligne créées, une fois chacune" "cle AAAANEUVE|ligne AAAANEUVE" "$(paste -sd'|' "$ROOT/config/.poste-distant")"
+vrai_si "C3. la note peut s'écrire : configuration autorisée" cc_poste_note_prete
+ln -s /dev/null "$T/note-lien"; cp -p "$ROOT/config/.poste-distant" "$T/note-sauve"
+rm -f "$ROOT/config/.poste-distant"; ln -s "$T/note-lien" "$ROOT/config/.poste-distant"
+r4=0; cc_poste_note_prete && r4=1; cc_poste_noter "" && r4=1
+egal "C4. note remplacée par un lien : configuration refusée, rien n'est noté à travers" "0 vide" "$r4 $([ -s "$T/note-lien" ] && echo ecrit || echo vide)"
+rm -f "$ROOT/config/.poste-distant"; cp -p "$T/note-sauve" "$ROOT/config/.poste-distant"
 
 # ── D. uninstall.sh retire le bloc et le poste distant noté, rien d'autre ──
 # On joue le passage d'uninstall.sh qui les retire (entre « Hors du dossier » et le geste sur le dossier), extrait tel
@@ -69,9 +78,10 @@ DIR="$ROOT"; incomplet() { printf 'INCOMPLET %s\n' "$2" >> "$T/incomplet"; }
 eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
 egal "D1. ~/.zprofile : bloc retiré, ligne d'origine gardée" "export EDITOR=vim" "$(cat "$HOME/.zprofile")"
 vrai_si "D2. clé des agents supprimée" test ! -e "$CC_POSTE_CLE" -a ! -e "$CC_POSTE_CLE.pub"
-egal "D3. authorized_keys : seule la ligne restreinte est partie" "ssh-ed25519 AAAAEXISTANTE autre" "$(cat "$HOME/.ssh/authorized_keys")"
+egal "D3. authorized_keys : seule NOTRE ligne est partie (l'autre entrée qui cite le blob reste)" \
+  "ssh-ed25519 AAAAEXISTANTE autre|$AUTRE" "$(paste -sd'|' "$HOME/.ssh/authorized_keys")"
 vrai_si "D4. aucun échec signalé" test ! -e "$T/incomplet"
-CC_DEP_POSTE="$(printf 'cle\nligne AAAANEUVE\n')"; CC_DEP_DIRS=""; CC_DEP_SERVICES=""; CC_DEP_HOTES=""; CC_DEP_CACHES=""
+CC_DEP_POSTE="$(printf 'cle AAAANEUVE\nligne AAAANEUVE\n')"; CC_DEP_DIRS=""; CC_DEP_SERVICES=""; CC_DEP_HOTES=""; CC_DEP_CACHES=""
 vrai_si "D5. cc_depart_verifie : rien ne reste" cc_depart_verifie
 
 # Clé qui existait AVANT : jamais notée, jamais touchée.
@@ -84,6 +94,41 @@ rm -f "$HOME/.zprofile"; cc_path_pose
 eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
 vrai_si "D7. ~/.zprofile créé par le menu : supprimé avec le bloc" test ! -e "$HOME/.zprofile"
 vrai_si "D8. la clé d'avant est toujours là" test -e "$CC_POSTE_CLE"
+
+# ── E. Le portable voyage : note écrite sur le Mac A, « Partir » sur le Mac B ──
+# La clé du Mac B porte le même NOM, pas le même blob : jamais effacée, et cc_depart_verifie ne la compte pas.
+printf 'cle-du-mac-b\n' > "$CC_POSTE_CLE"; printf 'ssh-ed25519 AAAAMACB ccp-agents\n' > "$CC_POSTE_CLE.pub"
+printf 'cle AAAANEUVE\nligne AAAANEUVE\n' > "$ROOT/config/.poste-distant"
+eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
+vrai_si "E1. clé d'un autre Mac (blob différent) : jamais touchée" test -e "$CC_POSTE_CLE" -a -e "$CC_POSTE_CLE.pub"
+CC_DEP_POSTE="$(printf 'cle AAAANEUVE\n')"
+vrai_si "E2. cc_depart_verifie ne la signale pas comme un reste de Baluchon" cc_depart_verifie
+
+# ── F. Bloc PATH retouché ou coupé : jamais retiré (awk aurait tout effacé jusqu'à la fin), et c'est dit ──
+printf 'export A=1\n%s\nexport PATH=/x:$PATH\nexport B=2\n' "$CC_PATH_DEBUT" > "$HOME/.zprofile"
+cp -p "$HOME/.zprofile" "$T/zprofile-coupe"; rm -f "$T/incomplet"
+eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
+vrai_si "F1. bloc sans balise de fin : ~/.zprofile intact, octet pour octet" cmp -s "$HOME/.zprofile" "$T/zprofile-coupe"
+vrai_si "F2. …et l'échec est signalé (code 12)" grep -q 'modifié à la main' "$T/incomplet"
+rm -f "$HOME/.zprofile"
+
+# ── G. Linux avec seulement ~/.profile : bash le lit, on n'y crée pas de ~/.bash_profile qui le masquerait ──
+printf 'export LANG=fr_FR.UTF-8\n' > "$HOME/.profile"; rm -f "$HOME/.bash_profile" "$HOME/.bash_login"
+CC_OS=linux SHELL=/bin/bash cc_path_pose
+vrai_si "G1. Linux, bash + ~/.profile seul : bloc posé dans ~/.profile ; ni ~/.bash_profile ni ~/.zprofile créés" \
+  sh -c 'grep -qF "# >>> baluchon >>>" "$1/.profile" && [ ! -e "$1/.bash_profile" ] && [ ! -e "$1/.zprofile" ]' _ "$HOME"
+egal "G2. cc_path_restes le voit" "$HOME/.profile" "$(cc_path_restes)"
+rm -f "$T/incomplet"
+eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"
+egal "G3. « Partir » le retire de ~/.profile, le reste intact" "export LANG=fr_FR.UTF-8" "$(cat "$HOME/.profile")"
+
+# ── H. « Lancer le compte par défaut » : seulement un compte de l'inventaire ──
+defaut_offert() { local active="$1"; [ -n "$active" ] && accounts | grep -qxF -- "$active"; }
+mkdir -p "$ROOT/config/1"; ln -s "$T" "$ROOT/config/lien"
+r=""; defaut_offert "" && r="${r}vide "; defaut_offert lien && r="${r}lien "; defaut_offert remote && r="${r}remote "
+defaut_offert 1 && r="${r}1"
+egal "H1. ACTIVE vide, lien ou réservé : pas d'entrée « par défaut » ; un vrai compte : oui" "1" "$r"
+vrai_si "H2. la condition du menu est bien celle-là" grep -qF 'if [ -n "$active" ] && accounts | grep -qxF -- "$active"' "$SRC/Claude.command"
 
 export PATH="$PATH_ORIG"
 printf '\n%d ok, %d ko\n' "$OK" "$KO"

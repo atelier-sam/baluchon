@@ -155,7 +155,7 @@ couche_dir() {
 echo "Cela va supprimer :"
 echo "  - $DIR   (binaires, interface, SESSIONS, couche éventuelle)"
 echo "  - les commandes  baluchon  baluchon1  ccp  ccp1  de $BINDIR (seulement si elles pointent ici)"
-echo "  - le réglage de la commande « baluchon » dans ~/.zprofile ou ~/.bash_profile, s'il y est"
+echo "  - le réglage de la commande « baluchon » dans ~/.zprofile (ou le fichier de connexion de bash), s'il y est"
 echo "  - la clé des agents et sa ligne d'authorized_keys, seulement si c'est Baluchon qui les a créées"
 if [ "$OUI" != 1 ]; then
   # Avec `curl | bash`, l'entrée standard est le script lui-même : la réponse se lit au clavier.
@@ -503,38 +503,62 @@ if [ "$TROUSSEAU_REFUSE" = 1 ]; then
 fi
 
 # Hors du dossier, ce que le menu a posé lui-même (passe complète du menu Mac, 01/12 : « Partir » les laissait en
-# disant « Rien ne reste »). Mêmes balises et mêmes noms FIXES que lib/common.sh (cc_path_*, cc_poste_*), que ce
-# script ne lit pas. Fait AVANT le dossier : la note config/.poste-distant y vit.
-# a) Le bloc balisé qui met ~/.local/bin dans le PATH (~/.zprofile, ~/.bash_profile). Réécrit EN PLACE (`cat >`) :
-#    mêmes droits, et un fichier lié (dotfiles) reste lié. Vide une fois le bloc retiré : supprimé (c'est nous qui
-#    l'avions créé, ou il ne contenait rien).
+# disant « Rien ne reste »). Mêmes balises, mêmes options et mêmes noms FIXES que lib/common.sh (cc_path_*,
+# cc_poste_*), que ce script ne lit pas. Fait AVANT le dossier : la note config/.poste-distant y vit.
+# a) Le bloc balisé qui met ~/.local/bin dans le PATH (~/.zprofile ; pour bash, celui de ~/.bash_profile,
+#    ~/.bash_login, ~/.profile qu'il lisait). Retiré SEULEMENT s'il est intact : une balise de début, une de fin, la
+#    ligne posée entre les deux. Un bloc retouché ou coupé (fin absente : awk aurait tout retiré jusqu'à la fin du
+#    fichier, revue du 01/12) n'est pas touché, et c'est dit. Réécrit EN PLACE (`cat >`) : mêmes droits, et un
+#    fichier lié (dotfiles) reste lié, sa cible modifiée. Vide une fois le bloc retiré : supprimé (c'est nous qui
+#    l'avions créé), sauf un lien, vidé.
 PATH_DEBUT='# >>> baluchon >>> (posé par Baluchon pour la commande « baluchon » ; « Partir » le retire)'
 PATH_FIN='# <<< baluchon <<<'
-for f in "$HOME/.zprofile" "$HOME/.bash_profile"; do
+# shellcheck disable=SC2016  # comparé tel quel à la ligne posée par cc_path_pose
+PATH_LIGNE='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
+for f in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
   grep -qF "$PATH_DEBUT" "$f" 2>/dev/null || continue
+  if ! awk -v d="$PATH_DEBUT" -v e="$PATH_FIN" -v l="$PATH_LIGNE" '
+      $0==d {nd++; if (s) bad=1; s=1; n=0; next}
+      $0==e {ne++; if (!s || n!=1) bad=1; s=0; next}
+      s {n++; if ($0!=l) bad=1}
+      END {exit !(nd==1 && ne==1 && !s && !bad)}' "$f"; then
+    incomplet 12 "Le réglage de la commande « baluchon » de $f a été modifié à la main : il n'est pas retiré. Supprime toi-même les lignes entre « >>> baluchon >>> » et « <<< baluchon <<< »."
+    continue
+  fi
   t="$(mktemp "${TMPDIR:-/tmp}/baluchon-rc.XXXXXX")" || { incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."; continue; }
   if awk -v d="$PATH_DEBUT" -v e="$PATH_FIN" '$0==d {s=1; next} s && $0==e {s=0; next} !s' "$f" > "$t"; then
-    if grep -q '[^[:space:]]' "$t"; then cat "$t" > "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
-    else rm -f "$f"; fi
+    if grep -q '[^[:space:]]' "$t" || [ -L "$f" ]; then cat "$t" > "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
+    else rm -f "$f" || incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."; fi
   else
     incomplet 12 "Le réglage de la commande « baluchon » n'a pas pu être retiré de $f."
   fi
   rm -f "$t"
 done
-# b) « Configurer ce Mac comme poste distant » : seulement ce que la note dit que le menu a créé. Une clé qui existait
-#    avant Baluchon sert peut-être les agents de l'utilisateur : jamais touchée.
-if [ -f "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config/.poste-distant" ]; then
+# b) « Configurer ce Mac comme poste distant » : seulement ce que la note dit que le menu a créé, reconnu par son blob
+#    (aléatoire à chaque génération). Une clé qui existait avant Baluchon, ou celle d'un AUTRE Mac (le portable
+#    voyage : note écrite sur le Mac A, « Partir » sur le Mac B), n'a pas ce blob : jamais touchée. ~/.ssh lié, clé
+#    liée : rien n'est suivi.
+POSTE_OPTIONS='from="127.0.0.1,::1",no-agent-forwarding,no-X11-forwarding'
+cle="$HOME/.ssh/ccp_agents_ed25519"
+ak="$HOME/.ssh/authorized_keys"
+if [ -f "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config" ] && [ ! -L "$HOME/.ssh" ]; then
   while IFS= read -r l || [ -n "$l" ]; do
     case "$l" in
-      cle) rm -f "$HOME/.ssh/ccp_agents_ed25519" "$HOME/.ssh/ccp_agents_ed25519.pub" ;;
+      "cle "*)
+        blob="${l#cle }"
+        [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]] || continue
+        [ -f "$cle.pub" ] && [ ! -L "$cle.pub" ] || continue
+        [ "$(awk 'NR==1 {print $2}' "$cle.pub" 2>/dev/null)" = "$blob" ] || continue
+        if [ -L "$cle" ]; then incomplet 12 "La clé des agents $cle est un lien : elle n'est pas retirée."; continue; fi
+        rm -f "$cle" "$cle.pub" || incomplet 12 "La clé des agents $cle n'a pas pu être retirée." ;;
       "ligne "*)
         blob="${l#ligne }"
         [[ "$blob" =~ ^[A-Za-z0-9+/=]+$ ]] || continue
-        ak="$HOME/.ssh/authorized_keys"
-        grep -qF " $blob" "$ak" 2>/dev/null || continue
+        # Champs comparés EN ENTIER (options exactes, clé) : même prédicat que cc_poste_ligne_presente.
+        awk -v o="$POSTE_OPTIONS" -v b="$blob" '$1==o && $3==b {f=1} END {exit !f}' "$ak" 2>/dev/null || continue
+        if [ -L "$ak" ]; then incomplet 12 "$ak est un lien : la ligne de la clé des agents n'est pas retirée."; continue; fi
         t="$(mktemp "${TMPDIR:-/tmp}/baluchon-ak.XXXXXX")" || { incomplet 12 "La ligne de la clé des agents n'a pas pu être retirée de $ak."; continue; }
-        # Seule la ligne RESTREINTE de ce blob part ; une ligne de la même clé posée autrement reste.
-        if awk -v b=" $blob" 'index($0, "from=\"127.0.0.1,::1\"") == 1 && index($0, b) > 0 {next} {print}' "$ak" > "$t"; then
+        if awk -v o="$POSTE_OPTIONS" -v b="$blob" '$1==o && $3==b {next} {print}' "$ak" > "$t"; then
           cat "$t" > "$ak" || incomplet 12 "La ligne de la clé des agents n'a pas pu être retirée de $ak."
         else
           incomplet 12 "La ligne de la clé des agents n'a pas pu être retirée de $ak."

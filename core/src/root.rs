@@ -103,6 +103,15 @@ impl Profile {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// Un compte au nom RÉSERVÉ créé avant la réservation (3.1.4 et avant acceptaient « remote »). Jamais montré
+    /// au menu, mais toujours PURGÉ : sur un poste invité, « Quitter » ne doit pas laisser ses identifiants
+    /// (revue du 01/12). Seule `Root::legacy_reserved_profiles` le construit.
+    fn legacy_reserved(s: &str) -> Option<Profile> {
+        RESERVED_PROFILE_NAMES
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(s))
+            .then(|| Profile(s.to_string()))
+    }
 }
 
 impl std::fmt::Display for Profile {
@@ -288,6 +297,21 @@ impl Root {
             Err(_) => (1, 0, p.as_str().to_string()),
         });
         out
+    }
+
+    /// Dossiers au nom réservé qui ont servi de COMPTE Claude avant la réservation : ils portent `.claude.json`,
+    /// que Claude pose dans tout `CLAUDE_CONFIG_DIR`. Les fichiers ssh de « Parler à mes agents » (le vrai usage de
+    /// `remote`) n'en ont pas : ils ne sont jamais pris pour un compte. Jamais un lien. Pour la purge seulement.
+    pub fn legacy_reserved_profiles(&self) -> Vec<Profile> {
+        let dir = format!("{}{}{PROFILES_DIR}", self.raw, self.style.sep());
+        std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().to_str().and_then(Profile::legacy_reserved))
+            .filter(|p| self.profile(p).claude_json().is_file())
+            .collect()
     }
 
     /// Profil actif : `$CC_PROFILE` > fichier `ACTIVE` > "1" (comme le wizard).

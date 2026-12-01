@@ -90,7 +90,9 @@ pub fn purge(
                     root.profiles_dir().join(n).display()
                 ));
             }
-            root.list_profiles()
+            let mut v = root.list_profiles();
+            v.extend(root.legacy_reserved_profiles());
+            v
         }
     };
     report.profiles = profiles.len();
@@ -295,6 +297,33 @@ mod tests {
         assert!(!d.join("oauth.token").exists());
         assert!(d.join("settings.json").exists(), "les réglages restent");
         assert_eq!(purge(&env, &root, None).unwrap().removed, 0);
+    }
+
+    /// Revue du 01/12 : un compte « remote » créé avant la réservation (3.1.4) n'est plus un compte du menu, mais
+    /// ses identifiants partent toujours à la purge ; les fichiers ssh de « Parler à mes agents » (sans
+    /// `.claude.json`) ne sont jamais comptés comme un compte.
+    #[test]
+    fn a_legacy_remote_account_is_still_purged_but_ssh_files_are_not_an_account() {
+        let t = tempfile::tempdir().unwrap();
+        let ancien = t.path().join("config").join("Remote");
+        std::fs::create_dir_all(&ancien).unwrap();
+        std::fs::write(ancien.join(".claude.json"), "{}").unwrap();
+        std::fs::write(ancien.join(".credentials.json"), "{}").unwrap();
+        let root = Root::new(t.path().to_str().unwrap(), PathStyle::Unix).unwrap();
+        let env = Env::for_tests(t.path().to_path_buf());
+        assert!(root.list_profiles().is_empty(), "jamais montré au menu");
+        let r = purge(&env, &root, None).unwrap();
+        assert_eq!((r.profiles, r.removed), (1, 1));
+        assert!(!ancien.join(".credentials.json").exists());
+
+        let t2 = tempfile::tempdir().unwrap();
+        let ssh = t2.path().join("config").join("remote");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::fs::write(ssh.join("known_hosts"), "x").unwrap();
+        let root2 = Root::new(t2.path().to_str().unwrap(), PathStyle::Unix).unwrap();
+        let env2 = Env::for_tests(t2.path().to_path_buf());
+        assert_eq!(purge(&env2, &root2, None).unwrap().profiles, 0);
+        assert!(ssh.join("known_hosts").exists());
     }
 
     #[test]

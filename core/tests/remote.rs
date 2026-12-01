@@ -82,6 +82,12 @@ impl Sb {
     /// Faux cloudflared déjà « installé » (manifeste + empreintes cohérents) : aucun
     /// téléchargement. Il journalise ses arguments quand ssh l'appelle en `ProxyCommand`.
     fn seed_cloudflared(&self) -> PathBuf {
+        self.seed_cloudflared_with("")
+    }
+
+    /// `avant` : un morceau de sh joué après le journal de l'appel et avant la réponse générique (pour simuler un
+    /// `access token` sans jeton, un `access login` qui échoue ou qu'on annule).
+    fn seed_cloudflared_with(&self, avant: &str) -> PathBuf {
         let log = self.p("cloudflared.calls");
         let dir = self
             .root()
@@ -92,7 +98,7 @@ impl Sb {
         let exe = dir.join("cloudflared");
         let body = format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"cloudflared version {tag} (built test)\"; exit 0; fi\n\
-             echo \"$*\" >> \"{log}\"\necho SSH-2.0-FAKE\n",
+             echo \"$*\" >> \"{log}\"\n{avant}\necho SSH-2.0-FAKE\n",
             tag = pins::CLOUDFLARED_VERSION,
             log = log.display()
         );
@@ -184,6 +190,81 @@ fn known_hosts(sb: &Sb) -> PathBuf {
     sb.root().join("config/remote/known_hosts")
 }
 
+// ------------------------------------------------------------- préconnexion
+
+/// Sans jeton Access : UNE connexion (`access login`, lisible), puis ssh, dont le proxy trouve le jeton.
+#[test]
+fn without_a_token_one_access_login_happens_before_ssh() {
+    let sb = Sb::new();
+    let jeton = sb.p("jeton-pose");
+    let calls = sb.seed_cloudflared_with(&format!(
+        r#"case "$1 $2" in
+  "access token") [ -e "{j}" ] || exit 1 ;;
+  "access login") echo "https://{HOST}/cdn-cgi/access/cli?x" >&2; : > "{j}"; exit 0 ;;
+esac"#,
+        j = jeton.display()
+    ));
+    let ssh = fake_ssh(&sb, r"printf 'CCP-SESSION:1:0:code\n'");
+    let o = sb
+        .cmd()
+        .env("CCP_SSH_BIN", &ssh)
+        .args(["remote", "sessions"])
+        .output()
+        .unwrap();
+    let (out, err, code) = s(&o);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "code\t1\t0\n");
+    assert!(
+        err.contains(&format!("https://{HOST}/cdn-cgi/access/cli?x")),
+        "{err}"
+    );
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        called
+            .lines()
+            .filter(|l| l.starts_with("access login"))
+            .count(),
+        1,
+        "{called}"
+    );
+    assert!(
+        called
+            .trim_end()
+            .ends_with(&format!("access ssh --hostname {HOST}")),
+        "{called}"
+    );
+}
+
+/// Connexion annulée (Ctrl+C dans `access login`) : ssh n'est PAS lancé (son proxy redemanderait la connexion),
+/// code 4 (« connexion non faite », contrat des codes inchangé) et la raison dite.
+#[test]
+fn a_cancelled_access_login_never_starts_ssh() {
+    let sb = Sb::new();
+    let calls = sb.seed_cloudflared_with(
+        r#"case "$1 $2" in
+  "access token") exit 1 ;;
+  "access login") kill -INT $$; sleep 5 ;;
+esac"#,
+    );
+    let ssh = fake_ssh(&sb, r"printf 'CCP-SESSION:1:0:code\n'");
+    let o = sb
+        .cmd()
+        .env("CCP_SSH_BIN", &ssh)
+        .args(["remote", "sessions"])
+        .output()
+        .unwrap();
+    let (_, err, code) = s(&o);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("connexion à ton Mac annulée"), "{err}");
+    assert!(!err.contains("le Mac a répondu"), "{err}");
+    assert!(
+        !sb.p("seen/ssh.argv").exists(),
+        "ssh ne doit pas avoir été lancé"
+    );
+    let called = std::fs::read_to_string(&calls).unwrap();
+    assert!(!called.contains("access ssh"), "{called}");
+}
+
 // ------------------------------------------------------------------- sessions
 
 #[test]
@@ -204,9 +285,13 @@ fn sessions_prints_tab_lines_and_the_proxy_command_survives_spaces_and_accents()
     assert_eq!(code, 0, "{err}");
     assert_eq!(out, "code-ui\t3\t1\nautre\t1\t0\n");
 
-    // Le ProxyCommand a VRAIMENT tourné, depuis une racine à espaces et accents.
+    // Le ProxyCommand a VRAIMENT tourné, depuis une racine à espaces et accents. Avant lui, la préconnexion a
+    // cherché un jeton Access, l'a trouvé (ce faux en rend toujours un), et n'a donc ouvert AUCUNE connexion.
     let called = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(called.trim(), format!("access ssh --hostname {HOST}"));
+    assert_eq!(
+        called.trim(),
+        format!("access token -app=https://{HOST}\naccess ssh --hostname {HOST}")
+    );
 
     let a = argv(&sb.p("seen/ssh.argv"));
     assert_eq!(a[0], "-T");

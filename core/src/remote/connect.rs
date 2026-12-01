@@ -412,35 +412,60 @@ const DELAI_CONNEXION_ACCESS: Duration = Duration::from_secs(600);
 /// Connexion Access AVANT ssh, si aucun jeton n'est rangé pour le Mac. WHY (passe complète du menu Mac, 01/12) :
 /// laissée au `ProxyCommand`, la connexion affichait les consignes anglaises de cloudflared (« A browser window
 /// should have opened… ») sous le titre français. Faite ici, elle passe par `connexion_access_lisible` ; ssh trouve
-/// ensuite le jeton et `access ssh` n'a plus rien à dire. Un échec n'arrête rien : ssh retentera lui-même et dira
-/// pourquoi. Jamais en essai (cloudflared de remplacement sans `access token`) : `CCP_SANS_PRECONNEXION=1`.
-fn preconnexion_access(p: &Prepared) {
+/// ensuite le jeton et `access ssh` n'a plus rien à dire. Un ÉCHEC (cloudflared a répondu non, par exemple un hôte
+/// sans application Access) n'arrête rien : ssh retentera lui-même et dira pourquoi. `CCP_SANS_PRECONNEXION=1` la
+/// saute.
+/// `Err` quand ssh ne doit PAS être lancé (revue du 01/12) : connexion trop longue ou annulée, ou signal reçu
+/// pendant la connexion (fenêtre fermée, arrêt) ; lancé quand même, son proxy rouvrirait une connexion Access.
+/// L'erreur remonte APRÈS `after_connection`, qui efface les jetons qu'`access login` a pu écrire. À appeler APRÈS
+/// `run::sig::install` : un HUP/TERM pendant la connexion est noté (le noyau ne meurt pas avant l'effacement), et
+/// Ctrl+C va à cloudflared (qui le reçoit par défaut), plus au noyau.
+fn preconnexion_access(p: &Prepared) -> Result<()> {
     if std::env::var_os("CCP_SANS_PRECONNEXION").is_some_and(|v| v == "1") {
-        return;
+        return Ok(());
     }
     let application = format!("https://{}", p.target.host);
     if cloudflared::jeton_access_present(&p.cloudflared.exe, &application) {
-        return;
+        return Ok(());
     }
     eprintln!(
         "  Connexion à ton Mac ({}) : ton navigateur va s'ouvrir. Connecte-toi, puis reviens dans cette fenêtre.",
         p.target.host
     );
     eprintln!("  (Si le navigateur ne s'ouvre pas, ouvre l'adresse affichée ci-dessous.)\n");
-    let _ = cloudflared::connexion_access_lisible(
+    let issue = cloudflared::connexion_access_lisible(
         &p.cloudflared.exe,
         &application,
         DELAI_CONNEXION_ACCESS,
     );
+    if crate::run::sig::pending() != 0 {
+        return Err(CcpError::Network(
+            "connexion à ton Mac interrompue (fenêtre fermée ou arrêt) : rien n'est lancé".into(),
+        ));
+    }
+    match issue {
+        cloudflared::ConnexionAccess::Faite | cloudflared::ConnexionAccess::Echec => Ok(()),
+        cloudflared::ConnexionAccess::Delai => Err(CcpError::Network(format!(
+            "connexion à ton Mac non faite dans les {} minutes : rien n'est lancé, recommence quand tu veux",
+            DELAI_CONNEXION_ACCESS.as_secs() / 60
+        ))),
+        cloudflared::ConnexionAccess::Annulee => Err(CcpError::Network(
+            "connexion à ton Mac annulée : rien n'est lancé".into(),
+        )),
+    }
 }
 
 /// Session interactive : ssh garde le terminal. Renvoie son code de sortie brut.
 pub fn run_interactive(p: &Prepared, session: Option<&str>) -> Result<i32> {
-    preconnexion_access(p);
+    // Le nom de session est validé AVANT toute connexion Access : un nom refusé ne doit rien coûter.
     let force_tty = !std::io::stdin().is_terminal();
     let args = connect_args(p, session, force_tty)?;
     let mut cmd = command_for(p, &args);
     crate::run::sig::install();
+    if let Err(e) = preconnexion_access(p) {
+        crate::run::sig::restore();
+        return Err(e);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -458,11 +483,14 @@ pub fn run_interactive(p: &Prepared, session: Option<&str>) -> Result<i32> {
 /// Lance ssh et renvoie (code, stdout). Le terminal reste à ssh pour le mot de passe
 /// (il le lit sur /dev/tty ou la console, jamais sur stdout) et pour ses messages.
 pub fn run_capture(p: &Prepared) -> Result<(i32, String)> {
-    preconnexion_access(p);
     let args = sessions_args(p);
     let mut cmd = command_for(p, &args);
     cmd.stdout(Stdio::piped());
     crate::run::sig::install();
+    if let Err(e) = preconnexion_access(p) {
+        crate::run::sig::restore();
+        return Err(e);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {

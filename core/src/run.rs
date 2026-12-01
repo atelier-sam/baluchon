@@ -186,6 +186,12 @@ pub(crate) mod sig {
         }
     }
 
+    /// Signal TERM/HUP reçu alors qu'aucun enfant n'était lancé (0 sinon). Lu sans l'effacer : avant la
+    /// connexion ssh, un tel signal veut dire « ne lance rien, va à l'effacement ».
+    pub fn pending() -> i32 {
+        PENDING.load(Ordering::SeqCst)
+    }
+
     pub fn child_started(pid: u32) {
         CHILD.store(pid as i32, Ordering::SeqCst);
         let s = PENDING.swap(0, Ordering::SeqCst);
@@ -230,6 +236,9 @@ pub(crate) mod sig {
         unsafe { SetConsoleCtrlHandler(Some(handler), 1) };
     }
     pub fn child_started(_pid: u32) {}
+    pub fn pending() -> i32 {
+        0
+    }
     pub fn restore() {
         // SAFETY : retire la routine enregistrée par `install`.
         unsafe { SetConsoleCtrlHandler(Some(handler), 0) };

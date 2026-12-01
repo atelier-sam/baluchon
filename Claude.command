@@ -402,13 +402,20 @@ tool_remote_share() {
 tool_remote_setup_mac() {
   title "CONFIGURER CE MAC COMME POSTE DISTANT"
   # Ce que l'appel crée est noté (config/.poste-distant) pour que « Partir » le retire, et seulement cela.
+  # La note de ce qui sera créé doit pouvoir s'écrire AVANT de toucher ~/.ssh : sinon « Partir » laisserait la clé
+  # sans le savoir (revue du 01/12).
+  if ! cc_poste_note_prete; then
+    bad "Le portable ne peut pas noter ce que cette configuration créerait ($ROOT/config) : rien n'est fait."
+    pause_key; return 0
+  fi
   local avant; avant="$(cc_poste_etat)"
   # Sortie du noyau : « ok|ko<TAB>contrôle<TAB>détail » ; rendu ✓ / ✗ lisible.
   ccp_core remote setup-mac | awk -F'\t' -v g=$'\033[32m' -v r=$'\033[31m' -v d=$'\033[2m' -v z=$'\033[0m' '
     $1=="ok" {printf "  %s✓%s %-20s %s%s%s\n", g, z, $2, d, $3, z; next}
     $1=="ko" {printf "  %s✗%s %-20s %s\n", r, z, $2, $3; next}
     {print "  " $0}'
-  cc_poste_noter "$avant" || true
+  cc_poste_noter "$avant" \
+    || bad "Ce qui vient d'être créé dans ~/.ssh n'a pas pu être noté : « Partir » ne le retirera pas. Supprime $CC_POSTE_CLE et sa ligne de ~/.ssh/authorized_keys toi-même si tu pars."
   pause_key
 }
 
@@ -638,8 +645,10 @@ while true; do
     active="$(cc_active_profile)"
     [ -n "$best" ] && items+=("▶  Lancer le compte recommandé ($best)")
     # Seulement si ce compte EXISTE : sans fichier ACTIVE, cc_active_profile rend « 1 », et lancer
-    # un compte absent en créait un vide (passe complète du menu, 01/12).
-    if [ -d "$ROOT/config/$active" ] && ! reserved_name "$active" \
+    # un compte absent en créait un vide (passe complète du menu, 01/12). Le nom doit être une entrée de
+    # l'inventaire validé (accounts : ni vide, ni lien, ni nom réservé) : un ACTIVE vide désignait config/
+    # lui-même, un ACTIVE vers un lien aurait fait écrire les réglages hors du portable (revue du 01/12).
+    if [ -n "$active" ] && accounts | grep -qxF -- "$active" \
        && { [ -z "$best" ] || [ "$best" != "$active" ]; }; then
       items+=("▶  Lancer le compte par défaut ($active)")
     fi
