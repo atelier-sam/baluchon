@@ -143,6 +143,24 @@ que l'édition publique ne sait pas rejouer, il dit : « Journal de renouvelleme
 ce compte devra peut-être être reconnecté (le jeton renouvelé n'a jamais été écrit). Le public
 ne le rejoue pas. » Le magasin n'est pas touché.
 
+### Entrées de menu d'une édition (`menu-extension`)
+
+Le menu demande au noyau `menu-extension liste` : des lignes `identifiant<TAB>libellé` (identifiant
+`[a-z0-9-]+`, libellé de 80 octets au plus, quatre lignes au plus), affichées EN TÊTE du menu, avant
+les comptes du portable. Choisir une entrée joue `menu-extension lancer <identifiant> --claude
+<claude> -- --dangerously-skip-permissions` ; un code 20 au retour veut dire « rien n'a été lancé »
+(le noyau a écrit pourquoi) et le menu attend un appui sur Entrée. Le noyau public ne connaît pas
+cette commande (`external` rend `None`, code 2) : aucune entrée, rien ne change. Le menu ne sait rien
+de ce qu'une édition propose. Une édition qui lance Claude elle-même applique les mêmes règles de
+signaux que `run` (Ctrl+C à Claude, TERM/HUP transmis).
+
+Avant de lancer Claude (session, connexion « Ajouter un compte », entrée d'une édition), le menu coupe
+l'écho AVANT le dernier gum (`cc_saisie_muette`), puis vide la saisie en attente et rend l'état du
+terminal juste avant Claude (`cc_vider_saisie`) : la réponse du terminal à une question de gum (couleur
+de fond, position du curseur) arrivait après la sortie de gum, s'AFFICHAIT au-dessus de « Opening
+browser… » et restait dans la saisie de `claude auth login`. Rejoué sous un pty le 01/12 : v3.1.2 la
+montre, la branche non.
+
 ## Couches
 
 Une couche est un dossier `<racine>/overlay/` posé À CÔTÉ du portable. Le portable n'y écrit

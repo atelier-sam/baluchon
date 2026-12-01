@@ -623,6 +623,33 @@ ccp_core() {
   ( trap - INT; "$CORE" --root "$ROOT" "$@" )
 }
 
+# Saisie muette, puis vidée, autour du DERNIER gum avant Claude (connexion ou session).
+# WHY (01/12, « quand j'essaie de rajouter un compte, ça fait n'importe quoi ») : gum demande au terminal sa couleur de
+# fond et la position du curseur (OSC 11, DSR) ; la réponse arrive APRÈS la sortie de gum. Le terminal l'AFFICHAIT
+# (« ^[]11;rgb:1e1e/1e1e/1e1e^[\^[[35;1R » au-dessus de « Opening browser… ») et elle restait dans la saisie de
+# `claude auth login`. Rejoué dans un pty (01/12) : la vider seule ne suffit pas, l'écho est déjà fait ; il faut couper
+# l'écho AVANT ce gum (`cc_saisie_muette`), puis vider et rendre l'état d'origine juste avant Claude (`cc_vider_saisie`).
+# Sans terminal (essais, tube), rien n'est fait. bash 3.2 : pas de `read -t 0.2`, d'où stty « min 0 time 0 », qui rend
+# immédiatement ce qui attend, puis rien.
+CC_SAISIE_ETAT=""
+cc_saisie_muette() {
+  [ -t 0 ] || return 0
+  [ -n "$CC_SAISIE_ETAT" ] || CC_SAISIE_ETAT="$(stty -g < /dev/tty 2>/dev/null)" || { CC_SAISIE_ETAT=""; return 0; }
+  stty -echo < /dev/tty 2>/dev/null || true
+}
+cc_vider_saisie() {
+  local s
+  [ -t 0 ] || return 0
+  s="${CC_SAISIE_ETAT:-$(stty -g < /dev/tty 2>/dev/null)}" || return 0
+  CC_SAISIE_ETAT=""
+  [ -n "$s" ] || return 0
+  sleep 0.2 2>/dev/null || sleep 1
+  if stty -icanon -echo min 0 time 0 < /dev/tty 2>/dev/null; then
+    cat < /dev/tty > /dev/null 2>&1 || true
+  fi
+  stty "$s" < /dev/tty 2>/dev/null || true
+}
+
 # Le binaire Claude (BIN) a-t-il TOUJOURS l'empreinte notée quand il a été vérifié ? À jouer juste avant de le
 # lancer : le menu reste ouvert longtemps, et le binaire a pu être remplacé entre-temps. Hors installation :
 # rien à comparer, 0. Même fenêtre résiduelle que ccp_core.

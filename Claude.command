@@ -112,7 +112,9 @@ launch() {
   cc_log "=== lancement profil=$p ==="
   # Le menu reste ouvert longtemps : l'empreinte du binaire est relue JUSTE avant de le lancer.
   cc_bin_verifie || { bad "Le binaire Claude ne correspond plus à ce qui a été vérifié : rien n'est lancé."; sleep 3; return 1; }
+  cc_saisie_muette
   gum style --foreground "$ORANGE" --bold --margin "1 0 1 3" "▶  Compte « $p » — bypass ON — démarrage…   (/status dans Claude = vue native)"
+  cc_vider_saisie
   if [ -n "${CORE:-}" ]; then
     ccp_core run "$p" --claude "$BIN" -- --dangerously-skip-permissions; rc=$?
     if [ "$rc" -eq 5 ]; then bad "Ce compte est déjà ouvert dans une autre fenêtre."; sleep 2; fi
@@ -127,6 +129,32 @@ launch() {
     unset CLAUDE_CONFIG_DIR CLAUDE_CODE_OAUTH_TOKEN
   fi
   cc_log "claude terminé (code $rc)"
+}
+
+# ---------- entrées d'une couche ----------
+# Une couche posée (noyau de la couche) peut offrir des entrées EN TÊTE du menu : `menu-extension liste` rend des lignes
+# « identifiant<TAB>libellé », `menu-extension lancer <identifiant> --claude <claude> -- <args>` les joue. Le noyau
+# public ne connaît pas cette commande (code 2) : aucune entrée, rien ne change. Ce fichier ne sait rien de ce qu'une
+# couche propose. Code 20 au retour : rien n'a été lancé (le noyau a écrit pourquoi), on laisse lire avant de revenir.
+EXT_LINES=""
+ext_refresh() {
+  EXT_LINES=""
+  [ -n "${CORE:-}" ] || return 0
+  EXT_LINES="$(ccp_core menu-extension liste 2>/dev/null | awk -F'\t' 'NF == 2 && $1 ~ /^[a-z0-9-]+$/ && length($2) <= 80' | head -n 4)" || EXT_LINES=""
+}
+ext_labels() { [ -z "$EXT_LINES" ] || printf '%s\n' "$EXT_LINES" | cut -f2; }
+ext_id_of()  { [ -z "$EXT_LINES" ] || printf '%s\n' "$EXT_LINES" | awk -F'\t' -v l="$1" '$2 == l { print $1; exit }'; }
+ext_launch() {
+  local id="$1" rc
+  clear 2>/dev/null || true
+  cc_log "=== entrée de la couche : $id ==="
+  # Le menu (gum choose) vient de sortir : sa réponse tardive au terminal ne s'affiche pas, puis est vidée.
+  cc_saisie_muette
+  cc_bin_verifie || { cc_vider_saisie; bad "Le binaire Claude ne correspond plus à ce qui a été vérifié : rien n'est lancé."; sleep 3; return 1; }
+  cc_vider_saisie
+  ccp_core menu-extension lancer "$id" --claude "$BIN" -- --dangerously-skip-permissions; rc=$?
+  cc_log "entrée $id terminée (code $rc)"
+  [ "$rc" != 20 ] || pause_key
 }
 
 choose_account() {
@@ -149,8 +177,10 @@ login_profile() {
   local name="$1" want="${2:-}" cfg="$ROOT/config/$1"
   LOGIN_EMAIL=""
   mkdir -p "$cfg"; cc_write_settings "$cfg"
+  cc_saisie_muette   # la réponse du terminal au gum qui suit ne s'affiche pas (voir lib/common.sh)
   note "Une page de connexion va s'ouvrir dans le navigateur.${want:+ Connecte-toi avec : $want}"
-  cc_bin_verifie || { bad "Le binaire Claude ne correspond plus à ce qui a été vérifié : connexion non lancée."; return 1; }
+  cc_bin_verifie || { cc_vider_saisie; bad "Le binaire Claude ne correspond plus à ce qui a été vérifié : connexion non lancée."; return 1; }
+  cc_vider_saisie   # sinon cette réponse se tape dans « Paste code here » de `claude auth login`
   if [ -n "${CORE:-}" ]; then ccp_core run "$name" --claude "$BIN" -- auth login
   else CLAUDE_CONFIG_DIR="$(cc_winpath "$cfg")" sub "$BIN" auth login; fi
   [ -n "${CORE:-}" ] && LOGIN_EMAIL="$(ccp_core accounts email "$name" 2>/dev/null | tr -d '\r\n')"
@@ -544,6 +574,9 @@ while true; do
     if [ "$(host_trust)" = guest ]; then leave_top=1; else leave_bottom=1; fi
   fi
   [ "$leave_top" = 1 ] && items+=("$LEAVE_LABEL")
+  # Les entrées d'une couche, en tête (avant les comptes du portable, qui restent le repli).
+  ext_refresh
+  while IFS= read -r l; do [ -n "$l" ] && items+=("$l"); done <<< "$(ext_labels)"
   if [ -z "$(accounts)" ]; then
     # Portable vide : la seule chose utile est d'y mettre des comptes.
     [ "$MACHINE_MISSING" -gt 0 ] && items+=("🔎  Réindexer mes comptes ($MACHINE_MISSING trouvés sur cet ordinateur)")
@@ -561,6 +594,8 @@ while true; do
   fi
   choice="$(gum choose --header "" --cursor "❯ " --cursor.foreground "$ORANGE" "${items[@]}")"; rc=$?
   if [ "$rc" -ne 0 ]; then if [ "$rc" -eq 130 ]; then continue; else break; fi; fi
+  ext_id="$(ext_id_of "$choice")"
+  if [ -n "$ext_id" ]; then ext_launch "$ext_id"; probe_background; continue; fi
   case "$choice" in
     *recommandé*)  launch "$best" ;;
     *"par défaut"*) launch "$active" ;;
