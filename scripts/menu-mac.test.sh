@@ -150,6 +150,32 @@ pkill -P "$p" 2>/dev/null || true; kill "$p" 2>/dev/null || true; wait "$p" 2>/d
 egal "G8. note remplacée par une FIFO : le relevé de « Partir » finit, sans rien lire" "fini[]" "$(cat "$T/releve-fifo" 2>/dev/null)"
 rm -f "$ROOT/config/.poste-distant"
 
+# ── I. Ce que la première installation a trouvé absent (config/.hors-crees, passe VM du 02/12) ──
+partir_hors() { eval "$(awk '/^# Hors du dossier, ce que le menu a posé lui-même/ {p=1} /^# On efface le dossier PHYSIQUE/ {p=0} p' "$SRC/uninstall.sh")"; }
+APP="$HOME/Applications/Claude Code URL Handler.app"
+rm -f "$ROOT/config/.poste-distant" "$T/incomplet"
+printf '.cloudflared\nApplications\nApplications/Claude Code URL Handler.app\n.local\n.local/bin\n' > "$ROOT/config/.hors-crees"
+mkdir -p "$HOME/.cloudflared" "$APP/Contents"
+partir_hors
+vrai_si "I1. appli de Claude, ~/.cloudflared et ~/Applications vides, notés : retirés" \
+  sh -c '[ ! -e "$1/Applications" ] && [ ! -e "$1/.cloudflared" ]' _ "$HOME"
+mkdir -p "$HOME/.cloudflared" "$APP/Contents"; : > "$HOME/.cloudflared/config.yml"; : > "$HOME/Applications/autre.txt"
+partir_hors
+vrai_si "I2. dossiers NON vides : gardés, avec leur contenu (l'appli notée part seule)" \
+  sh -c '[ -f "$1/.cloudflared/config.yml" ] && [ -f "$1/Applications/autre.txt" ] && [ ! -e "$2" ]' _ "$HOME" "$APP"
+rm -rf "$HOME/.cloudflared" "$HOME/Applications"; mkdir -p "$APP/Contents" "$HOME/.cloudflared"
+printf '.local\n' > "$ROOT/config/.hors-crees"
+partir_hors
+vrai_si "I3. absents de la note (existaient avant) : jamais touchés" sh -c '[ -d "$1/Contents" ] && [ -d "$2/.cloudflared" ]' _ "$APP" "$HOME"
+rm -rf "$HOME/Applications" "$HOME/.cloudflared"; mkdir -p "$T/apps-ailleurs/Claude Code URL Handler.app"; ln -s "$T/apps-ailleurs" "$HOME/Applications"
+printf 'Applications/Claude Code URL Handler.app\nApplications\n' > "$ROOT/config/.hors-crees"
+partir_hors
+vrai_si "I4. ~/Applications lié : rien n'est suivi" sh -c '[ -L "$1/Applications" ] && [ -d "$2/Claude Code URL Handler.app" ]' _ "$HOME" "$T/apps-ailleurs"
+rm -f "$HOME/Applications"; rm -f "$ROOT/config/.hors-crees"; mkdir -p "$HOME/.cloudflared"
+partir_hors
+vrai_si "I5. sans note (installation d'avant 3.1.5) : rien n'est retiré" test -d "$HOME/.cloudflared"
+rmdir "$HOME/.cloudflared"
+
 # ── H. « Lancer le compte par défaut » : seulement un compte de l'inventaire ──
 defaut_offert() { local active="$1"; [ -n "$active" ] && accounts | grep -qxF -- "$active"; }
 mkdir -p "$ROOT/config/1"; ln -s "$T" "$ROOT/config/lien"

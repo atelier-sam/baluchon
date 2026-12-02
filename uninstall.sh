@@ -576,6 +576,22 @@ if [ -f "$DIR/config/.poste-distant" ] && [ ! -L "$DIR/config/.poste-distant" ] 
     esac
   done < "$DIR/config/.poste-distant"
 fi
+# c) Ce que la PREMIÈRE installation a trouvé absent (config/.hors-crees, liste fermée écrite par install.sh) : l'appli
+#    que Claude Code pose à son premier lancement, et des dossiers retirés seulement s'ils sont VIDES. Une installation
+#    d'avant 3.1.5 n'a pas de note : rien n'est retiré. Lu ICI (le dossier part plus bas) ; ~/.local/bin et ~/.local
+#    après les commandes (§ 4).
+HORS_CREES=""
+if [ -f "$DIR/config/.hors-crees" ] && [ ! -L "$DIR/config/.hors-crees" ] && [ ! -L "$DIR/config" ]; then
+  HORS_CREES="$(head -c 1024 "$DIR/config/.hors-crees" 2>/dev/null)"
+fi
+hors_cree() { printf '%s\n' "$HORS_CREES" | grep -qxF -- "$1"; }
+hors_rmdir() { if hors_cree "$1" && [ -d "$HOME/$1" ] && [ ! -L "$HOME/$1" ]; then rmdir "$HOME/$1" 2>/dev/null || true; fi; }
+APPLI_URL="$HOME/Applications/Claude Code URL Handler.app"
+if hors_cree "Applications/Claude Code URL Handler.app" && [ -d "$APPLI_URL" ] && [ ! -L "$APPLI_URL" ] && [ ! -L "$HOME/Applications" ]; then
+  rm -rf "$APPLI_URL" || incomplet 12 "L'appli « Claude Code URL Handler » de ~/Applications n'a pas pu être retirée."
+fi
+hors_rmdir .cloudflared
+hors_rmdir Applications
 
 # On efface le dossier PHYSIQUE jugé plus haut, sans repasser par son chemin : on entre dans le dossier
 # PARENT figé (cwd = un descripteur : plus aucun lien d'ancêtre n'y change rien), on y revérifie son
@@ -643,6 +659,9 @@ if [ "$WINDOWS" = 1 ]; then
     done
   done
 fi
+# ~/.local/bin puis ~/.local, créés par la première installation (§ c) : seulement s'ils sont vides.
+hors_rmdir .local/bin
+hors_rmdir .local
 
 if [ "$CODE_SORTIE" = 0 ] && [ "$WINDOWS" = 1 ]; then
   echo "✓ Désinstallé, sauf les outils Git de Baluchon ($DIR/git-win), qui servent encore à ce script."

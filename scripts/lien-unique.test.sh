@@ -197,6 +197,10 @@ ne_dit_pas "A1. …sans BALUCHON_ETAPES, aucun repère d'étape (sortie inchang�
 ne_dit_pas "A1. …sans BALUCHON_OUVRIR_MENU, le menu ne s'ouvre pas" "À bientôt"
 egal "A1. …aucun menu ouvert" 0 "$(nb_menus)"
 
+vrai_si "A1. …ce qui était absent hors du dossier est noté (config/.hors-crees, liste fermée)" \
+  sh -c 'grep -qxF ".cloudflared" "$1" && grep -qxF "Applications/Claude Code URL Handler.app" "$1" && ! grep -qvxE "\.local|\.local/bin|\.cloudflared|Applications|Applications/Claude Code URL Handler\.app" "$1"' _ "$DIR/config/.hors-crees"
+cp "$DIR/config/.hors-crees" "$T/hors-avant"
+
 # Note « tag latest » laissée par une mise à jour jouée par une version d'avant 3.1.5 (passe VM du 02/12) : le menu
 # la répare au démarrage, d'après le noyau vérifié contre le manifeste signé conservé. Noyau altéré : rien n'est repris.
 retag() { bash -c 'ROOT="$1"; . "$1/lib/common.sh"; cc_detect_platform; cc_release_retag' _ "$DIR"; }
@@ -251,6 +255,7 @@ egal "A5. …installation complète + BALUCHON_ETAPES=1 : la séquence de repèr
   "@@etape signature ok|@@etape programmes debut|@@etape programmes ok|@@etape claude debut|@@etape claude ok|@@etape commandes ok|@@etape fin ok|" "$(reperes)"
 vrai_si "A5. …des téléchargements ont eu lieu" test "$(lourds)" -gt 0
 vrai_si "A5. …et le relevé est reposé" test -f "$DIR/.baluchon-release"
+egal "A5. …la note de ce qui était absent n'est pas réécrite par une réinstallation" "$(cat "$T/hors-avant")" "$(cat "$DIR/config/.hors-crees")"
 
 printf '\n# altéré\n' >> "$DIR/uninstall.sh"
 joue "$INSTALL"

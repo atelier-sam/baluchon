@@ -65,7 +65,15 @@ versions_str() {
 # agents » : lu comme un compte, il faisait basculer le menu et proposer un compte « 1 » vide.
 reserved_name() { case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in remote) return 0;; *) return 1;; esac; }
 accounts()    { local d n; for d in "$ROOT"/config/*/; do [ -d "$d" ] || continue; [ -L "${d%/}" ] && continue; n="$(basename "$d")"; case "$n" in ._*|.*) continue;; esac; reserved_name "$n" && continue; echo "$n"; done; }
-pause_key()   { printf '\n'; gum input --placeholder "Entrée pour revenir" >/dev/null 2>&1 || true; }
+# « Entrée pour revenir au menu… », VISIBLE. WHY : `gum input … >/dev/null 2>&1` envoyait aussi l'affichage de gum à
+# /dev/null, et `read -p … 2>/dev/null` cache son invite (bash l'écrit sur la sortie d'erreur) : le menu attendait
+# Entrée sans rien montrer (passe VM du 02/12 : l'invite n'apparaît dans aucune capture). L'invite est donc écrite à
+# part. Sans terminal (essais, tâche détachée), la lecture échoue aussitôt : délai $1 (0 par défaut), puis la suite.
+attendre_entree() {
+  printf '  Entrée pour revenir au menu… ' >&2
+  read -r _ < "${CC_TTY:-/dev/tty}" 2>/dev/null || { printf '\n' >&2; sleep "${1:-0}"; }
+}
+pause_key()   { printf '\n'; attendre_entree 0; }
 title()       { clear 2>/dev/null || true; gum style --border rounded --border-foreground "$ORANGE" --padding "0 2" --margin "1 0 1 2" --foreground "$ORANGE" --bold "$1"; }
 note()        { gum style --foreground "$DG" --margin "0 0 0 2" "$@"; }
 good()        { gum style --foreground "$OK" --margin "0 0 0 2" "$@"; }
@@ -466,10 +474,10 @@ do_wipe() {
       2) bad "Effacé, mais une session Claude restait ouverte : ferme-la, puis refais « Tout déconnecter »." ;;
       3) bad "⚠ Trousseau verrouillé ou inaccessible : l'effacement n'est pas terminé (la note dit ce qui a été fait). Déverrouille-le, puis refais « Tout déconnecter »."
          printf '%s\n' "$CC_WIPE_NOTE" | sed 's/^/  /'
-         read -r -p "  Entrée pour revenir au menu… " _ < /dev/tty 2>/dev/null || sleep 8 ;;
+         attendre_entree 8 ;;
       *) bad "⚠ Effacement INCOMPLET : ce qui reste est utilisable."
          printf '%s\n' "$CC_WIPE_NOTE" | sed 's/^/  /'
-         read -r -p "  Entrée pour revenir au menu… " _ < /dev/tty 2>/dev/null || sleep 8 ;;
+         attendre_entree 8 ;;
     esac
   else note "Annulé."; fi
   sleep 2
@@ -549,7 +557,7 @@ do_partir() {
     # fois le Trousseau déverrouillé. Pause lisible : la note dit quoi faire, un `sleep` court la ferait disparaître.
     bad "$CC_DEPART_NOTE"
     # `-t 0` : sans terminal en entrée (essais, tube), jamais d'attente sur /dev/tty ; un simple délai.
-    if [ -t 0 ]; then read -r -p "  Entrée pour revenir au menu… " _ < /dev/tty 2>/dev/null || sleep 8; else sleep 8; fi
+    if [ -t 0 ]; then attendre_entree 8; else sleep 8; fi
     return 0
   fi
   # Le dossier n'existe plus (ni gum, ni le noyau, ni la bibliothèque) : à partir d'ici, printf seul, et

@@ -37,6 +37,15 @@ CCP_SIGNER_ID="${CCP_SIGNER%% *}"
 DIR="${BALUCHON_DIR:-$HOME/.baluchon}"
 BINDIR="$HOME/.local/bin"
 W=""   # dossier de travail temporaire, global : le piège EXIT le lit
+# Hors du dossier, ce qui N'EXISTAIT PAS avant la première installation (liste fermée) : relevé ICI, avant toute
+# création, puis noté dans config/.hors-crees par la première installation seulement (une réinstallation verrait
+# nos propres dossiers). « Partir » ne retire que cela : dossiers vides seulement, et l'appli que Claude Code pose
+# à son premier lancement (passe VM du 02/12 : ~/.local, ~/.cloudflared, ~/Applications et l'appli restaient).
+HORS_ABSENTS=""
+for _r in .local .local/bin .cloudflared Applications "Applications/Claude Code URL Handler.app"; do
+  [ -e "$HOME/$_r" ] || [ -L "$HOME/$_r" ] || HORS_ABSENTS="$HORS_ABSENTS$_r"$'\n'
+done
+DEJA_INSTALLE=0; [ -f "$DIR/.baluchon-install" ] && DEJA_INSTALLE=1
 
 say() { printf '\033[36m• %s\033[0m\n' "$*"; }
 ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
@@ -119,6 +128,11 @@ installer_complet() {
   mkdir -p "$DIR"
   printf 'baluchon-install 1\n' > "$W/marqueur"
   poser "$W/marqueur" "$DIR/.baluchon-install" || die "Marqueur d'installation impossible à poser dans $DIR."
+  # Informatif pour « Partir » : un échec ici n'arrête pas l'installation (rien ne sera retiré hors du dossier).
+  if [ "$DEJA_INSTALLE" = 0 ] && [ ! -e "$DIR/config/.hors-crees" ] && [ ! -L "$DIR/config" ]; then
+    { mkdir -p "$DIR/config" && printf '%s' "$HORS_ABSENTS" > "$W/hors-crees" \
+        && poser "$W/hors-crees" "$DIR/config/.hors-crees"; } 2>/dev/null || true
+  fi
   # Le relevé ET le manifeste conservé de l'ancienne release tombent ensemble : tant que l'installation n'est
   # pas finie, rien n'est reconnu (ni « à jour », ni authentifié), et un fichier posé à moitié n'est jamais lancé.
   rm -f "$DIR/.baluchon-release" "$DIR/.baluchon-sums" "$DIR/.baluchon-sums.sig"
