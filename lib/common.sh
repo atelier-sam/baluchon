@@ -257,9 +257,26 @@ cc_manifest_sha() {
   printf '%s' "$1" | tr -d ' \n\t\r' | grep -o "\"$2\":{[^}]*}" | grep -o '"checksum":"[0-9a-f]*"' | head -1 | cut -d'"' -f4
 }
 
+# Copie préchargée par l'appelant (BALUCHON_CACHE : des fichiers nommés <sha256>.bin) : écrit son chemin sur
+# stdout SEULEMENT si elle porte l'empreinte $1, RECALCULÉE ici (le nom ne prouve rien). C'est un raccourci,
+# jamais une confiance : ni lien ni dossier, empreinte attendue en 64 hexadécimaux minuscules ; sinon code 1 et
+# le téléchargement habituel, à l'identique. Sous Windows le chemin vient de l'environnement natif : cygpath.
+cc_cache_fond() {
+  local want="$1" d f
+  [ -n "${BALUCHON_CACHE:-}" ] || return 1
+  case "$want" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#want}" = 64 ] || return 1
+  d="$BALUCHON_CACHE"
+  if [ "${CC_OS:-}" = win32 ]; then d="$(cygpath -u "$d" 2>/dev/null)" || return 1; fi
+  f="$d/$want.bin"
+  { [ -f "$f" ] && [ ! -L "$f" ]; } || return 1
+  [ "$(cc_sha256 "$f")" = "$want" ] || return 1
+  printf '%s' "$f"
+}
+
 # Télécharge le binaire d'une plateforme et vérifie le SHA256 du manifest officiel.
 cc_download_binary() {
-  local plat="$1" binname="$2" ver dir out manifest sha w
+  local plat="$1" binname="$2" ver dir out manifest sha w src
   ver="$(tr -d ' \r\n' < "$ROOT/VERSION" 2>/dev/null)"; [ -n "$ver" ] || ver=stable
   [ "$ver" = stable ] && ver="$(curl -fsSL "$CC_RELEASES/stable")"
   [ -n "$ver" ] || cc_die "Version de Claude introuvable (pas de réseau ?)"
@@ -271,9 +288,14 @@ cc_download_binary() {
   cc_info "Téléchargement de Claude Code $ver pour $plat ..."
   manifest="$(curl -fsSL "$CC_RELEASES/$ver/manifest.json")" || { rm -rf "$w"; cc_die "Manifest injoignable (pas de réseau ?)"; }
   sha="$(cc_manifest_sha "$manifest" "$plat")"
-  curl -fsSL "$CC_RELEASES/$ver/$plat/$binname" -o "$w/$binname" || { rm -rf "$w"; cc_die "Téléchargement échoué pour $plat"; }
-  cc_check_sha "$w/$binname" "$sha" || { rm -rf "$w"; cc_die "Binaire $plat non vérifié : refusé."; }
-  cc_poser "$w/$binname" "$out" || { rm -rf "$w"; cc_die "Pose de $binname impossible ($out)."; }
+  if src="$(cc_cache_fond "$sha")"; then
+    cc_info "Claude $ver : copie préchargée (empreinte recalculée)"
+  else
+    src="$w/$binname"
+    curl -fsSL "$CC_RELEASES/$ver/$plat/$binname" -o "$src" || { rm -rf "$w"; cc_die "Téléchargement échoué pour $plat"; }
+  fi
+  cc_check_sha "$src" "$sha" || { rm -rf "$w"; cc_die "Binaire $plat non vérifié : refusé."; }
+  cc_poser "$src" "$out" || { rm -rf "$w"; cc_die "Pose de $binname impossible ($out)."; }
   rm -rf "$w"
   [ "$(cc_sha256 "$out")" = "$sha" ] || { rm -f "$out"; cc_die "Binaire $plat modifié pendant sa pose : refusé."; }
   chmod +x "$out" 2>/dev/null || true

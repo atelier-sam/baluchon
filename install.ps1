@@ -18,7 +18,9 @@
 #  Toute verification qui echoue ARRETE l'installation.
 #
 #  Variables (facultatives) : BALUCHON_DIR, CCP_DL (source de la release ; la signature reste exigee),
-#  BALUCHON_OUVRIR_MENU=1 (ouvre le menu a la fin), BALUCHON_ETAT_SORTIE et BALUCHON_ETAPES (voir install.sh).
+#  BALUCHON_OUVRIR_MENU=1 (ouvre le menu a la fin), BALUCHON_ETAT_SORTIE et BALUCHON_ETAPES (voir install.sh),
+#  BALUCHON_CACHE (dossier de fichiers deja telecharges par l'appelant, nommes <sha256>.bin : Git portable et
+#  Claude ; une copie n'est prise que si son empreinte RECALCULEE est celle attendue, sinon telechargement normal).
 #  Fichier volontairement en ASCII (pas d'accents) : PowerShell 5.1 lit les scripts sans BOM en ANSI.
 # ============================================================
 $ErrorActionPreference = "Stop"
@@ -87,8 +89,18 @@ function Install-PortableGit {
   if (-not $asset) { Fail "Git portable introuvable dans la release officielle." }
   if (-not $asset.digest -or $asset.digest -notmatch '^sha256:') { Fail "Empreinte de Git portable non publiee : refus." }
   $exe = Join-Path $W "git.7z.exe"
-  Get $asset.browser_download_url $exe
-  if ((Sha $exe) -ne $asset.digest.Substring(7).ToLower()) { Fail "Empreinte invalide pour Git portable." }
+  $want = $asset.digest.Substring(7).ToLower()
+  # Un fichier deja telecharge par l'appelant (BALUCHON_CACHE, nomme par son empreinte) n'est qu'un raccourci :
+  # il n'est pris que si son empreinte RECALCULEE est celle que GitHub publie, jamais sur la foi de son nom ;
+  # ni lien ni dossier. Sinon : le telechargement habituel, a l'identique.
+  $cache = $null
+  if ($env:BALUCHON_CACHE -and $want -match '^[0-9a-f]{64}$') {
+    $c = Join-Path $env:BALUCHON_CACHE "$want.bin"
+    $item = Get-Item -LiteralPath $c -Force -ErrorAction SilentlyContinue
+    if ($item -and -not $item.PSIsContainer -and -not $item.LinkType -and (Sha $c) -eq $want) { $cache = $c }
+  }
+  if ($cache) { Copy-Item -LiteralPath $cache -Destination $exe -Force; Say "Git portable : copie prechargee (empreinte verifiee)" } else { Get $asset.browser_download_url $exe }
+  if ((Sha $exe) -ne $want) { Fail "Empreinte invalide pour Git portable." }
   & $exe -o"$Dir\git-win" -y | Out-Null
   if (-not (Test-Path "$Dir\git-win\bin\bash.exe")) { Fail "Git portable mal extrait (bash.exe absent)." }
   Ok "Git portable verifie et installe"
