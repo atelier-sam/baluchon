@@ -416,57 +416,132 @@ JSON
 }
 
 # ─── Interface gum ──────────────────────────────────────────────────────
+# WHY la cause notée et l'exécution prouvée (3.1.7) : sous Windows, gum manquait après des installations qui se disaient
+# finies, chez un client comme sur le PC d'essai, et RIEN ne disait pourquoi (l'installeur jetait la sortie de
+# cc_ensure_gum, le menu lançait Claude directement). Désormais :
+#   - chaque échec note SA cause dans tools/gum/<plat>/.raison (un mot, puis un détail éventuel ; jamais une sortie brute),
+#     que le menu (cc_gum_raison_phrase) et un programme d'assistance éventuel relisent ;
+#   - gum n'est « là » que s'il S'EXÉCUTE (`gum --version` réellement lancé) : un binaire posé puis retiré ou bloqué par un
+#     antivirus ou par le Contrôle intelligent des applications ne passe plus pour une interface.
+# Mots de .raison (contrat lu par d'autres programmes, ne pas les renommer) : plateforme, telechargement,
+# empreinte, unzip-absent, extraction, pose, retire, execution.
+cc_gum_fichier_raison() { printf '%s' "$ROOT/tools/gum/$PLAT/.raison"; }
+cc_gum_noter_raison() {
+  local f; f="$(cc_gum_fichier_raison)"
+  cc_log "interface gum indisponible : $1"
+  cc_warn "Interface gum indisponible : $1."
+  [ -d "${f%/*}" ] || return 0
+  printf '%s\n' "$1" | cc_ecrire "$f" || true
+}
+cc_gum_effacer_raison() { rm -f -- "$(cc_gum_fichier_raison)" 2>/dev/null || true; }
+# La cause notée, assainie (lettres, chiffres, espace, tiret, parenthèses) : jamais un fichier relu tel quel à l'écran.
+cc_gum_raison() {
+  local f; f="$(cc_gum_fichier_raison)"
+  [ -f "$f" ] && [ ! -L "$f" ] || return 0
+  head -n 1 "$f" 2>/dev/null | tr -cd 'a-z0-9 ()-' | cut -c1-60
+}
+# La cause en une phrase, pour la personne devant le menu (et pour qui l'aide au téléphone).
+cc_gum_raison_phrase() {
+  local r; r="$(cc_gum_raison)"
+  case "$r" in
+    plateforme*)     printf "aucune interface gum n'existe pour cette plateforme (%s)" "${PLAT:-?}" ;;
+    telechargement*) printf "l'interface gum n'a pas pu être téléchargée depuis github.com (réseau, proxy ou pare-feu ?)" ;;
+    empreinte*)      printf "l'archive de l'interface gum téléchargée n'avait pas l'empreinte attendue : elle a été refusée" ;;
+    unzip-absent*)   printf "l'outil unzip manque pour extraire l'interface gum" ;;
+    extraction*)     printf "l'interface gum n'a pas pu être extraite de son archive" ;;
+    pose*)           printf "l'interface gum n'a pas pu être posée dans %s" "$ROOT/tools/gum" ;;
+    retire*)         printf "l'interface gum a disparu juste après sa pose (un antivirus l'a sans doute mise en quarantaine)" ;;
+    execution*)      printf "l'interface gum est posée mais refuse de s'exécuter%s : Windows ou un antivirus la bloque sans doute" "${r#execution}" ;;
+    *)               printf "l'interface gum est absente (cause non notée)" ;;
+  esac
+}
+# gum s'exécute-t-il VRAIMENT ? Seulement après que son empreinte a été acceptée (règle : aucun octet non authentifié
+# n'est lancé). Rend le code de `gum --version` (126/127 : bloqué ou introuvable).
+cc_gum_s_execute() { "$1" --version </dev/null >/dev/null 2>&1; }
+
 cc_ensure_gum() {
-  local g="$ROOT/tools/gum/$PLAT/gum$EXE" os arch tmp b asset h rel="tools/gum/$PLAT/gum$EXE"
+  local g="$ROOT/tools/gum/$PLAT/gum$EXE" os arch tmp b="" asset h r="" rc rel="tools/gum/$PLAT/gum$EXE"
   CC_GUM="$g"
+  mkdir -p "$ROOT/tools/gum/$PLAT" 2>/dev/null || true
   if [ -f "$g" ]; then
     # Sur une installation, gum n'est gardé que s'il a l'empreinte notée quand son archive a été vérifiée
     # (empreinte épinglée) : un gum remplacé SEUL ne s'exécute jamais, il est retéléchargé.
-    if ! cc_strict || cc_ref_ok "$rel"; then chmod +x "$g" 2>/dev/null || true; return 0; fi
+    if ! cc_strict || cc_ref_ok "$rel"; then
+      chmod +x "$g" 2>/dev/null || true
+      if cc_gum_s_execute "$g"; then cc_gum_effacer_raison; return 0; fi
+      # Le bon binaire, qui ne s'exécute plus (droits perdus, à moitié retiré par un antivirus) : un seul nouvel essai,
+      # par le téléchargement ci-dessous, qui notera la cause s'il échoue encore.
+    fi
     rm -f "$g"
     cc_ref_drop "$rel" || true
   fi
-  case "$CC_OS" in darwin) os=Darwin;; linux) os=Linux;; win32) os=Windows;; *) return 1;; esac
-  case "$CC_ARCH" in arm64) arch=arm64;; x64) arch=x86_64;; *) return 1;; esac
+  case "$CC_OS" in darwin) os=Darwin;; linux) os=Linux;; win32) os=Windows;; *) cc_gum_noter_raison plateforme; return 1;; esac
+  case "$CC_ARCH" in arm64) arch=arm64;; x64) arch=x86_64;; *) cc_gum_noter_raison plateforme; return 1;; esac
   [ "$CC_OS" = win32 ] && arch=x86_64
-  mkdir -p "$ROOT/tools/gum/$PLAT"
-  tmp="$(mktemp -d)"
+  [ -d "$ROOT/tools/gum/$PLAT" ] || { cc_gum_noter_raison pose; return 1; }
+  tmp="$(mktemp -d)" || { cc_gum_noter_raison pose; return 1; }
   cc_info "Téléchargement de l'interface gum ($CC_GUM_VER, $PLAT)…"
   # TOUT se passe dans le dossier privé $tmp (0700) : l'archive est vérifiée, le binaire en est extrait, et c'est
   # SUR CE BINAIRE EXTRAIT que l'empreinte de référence est calculée (revue Codex, 4e passe : elle l'était sur
   # $g déjà posé dans l'installation, qu'un autre processus pouvait avoir remplacé entre la copie et le calcul,
   # et l'installeur notait alors lui-même l'empreinte du faux). Le binaire est ensuite posé par renommage
   # (cc_poser) et le fichier POSÉ doit avoir exactement l'empreinte calculée, sinon il est retiré.
-  b=""
+  # Chaque étape qui échoue nomme sa cause (r) ; la première qui échoue arrête la suite.
   if [ "$CC_OS" = win32 ]; then
     # Membre de l'archive NOMMÉ en entier (version épinglée) : l'unzip natif de Git portable ne
     # reconnaît pas le motif '*gum.exe' (« filename not matched », mesuré le 15/11/2026 sur Windows 11),
     # et gum ne s'installait jamais sur Windows.
     asset="gum_${CC_GUM_VER}_${os}_${arch}.zip"
-    mkdir -p "$tmp/x" \
-      && curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.zip" \
-      && cc_check_sha "$tmp/g.zip" "$(cc_gum_sha "${os}_${arch}")" \
-      && ( cd "$tmp/x" && unzip -o -j "$tmp/g.zip" "gum_${CC_GUM_VER}_${os}_${arch}/gum.exe" >/dev/null 2>&1 ) \
-      && b="$tmp/x/gum.exe" && [ -f "$b" ] || b=""
+    if ! { mkdir -p "$tmp/x" && curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.zip"; }; then
+      r=telechargement
+    elif ! cc_check_sha "$tmp/g.zip" "$(cc_gum_sha "${os}_${arch}")"; then
+      r=empreinte
+    elif ! command -v unzip >/dev/null 2>&1; then
+      r=unzip-absent
+    elif ! ( cd "$tmp/x" && unzip -o -j "$tmp/g.zip" "gum_${CC_GUM_VER}_${os}_${arch}/gum.exe" >/dev/null 2>&1 ) \
+         || [ ! -f "$tmp/x/gum.exe" ]; then
+      r=extraction
+    else
+      b="$tmp/x/gum.exe"
+    fi
   else
     asset="gum_${CC_GUM_VER}_${os}_${arch}.tar.gz"
-    curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.tgz" \
-      && cc_check_sha "$tmp/g.tgz" "$(cc_gum_sha "${os}_${arch}")" \
-      && tar xzf "$tmp/g.tgz" -C "$tmp" && b="$(find "$tmp" -type f -name gum | head -1)" && [ -n "$b" ] || b=""
+    if ! curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.tgz"; then
+      r=telechargement
+    elif ! cc_check_sha "$tmp/g.tgz" "$(cc_gum_sha "${os}_${arch}")"; then
+      r=empreinte
+    elif ! tar xzf "$tmp/g.tgz" -C "$tmp"; then
+      r=extraction
+    else
+      b="$(find "$tmp" -type f -name gum | head -1)"
+      [ -n "$b" ] || r=extraction
+    fi
   fi
-  if [ -n "$b" ]; then
+  if [ -z "$r" ]; then
     h="$(cc_sha256 "$b")"
     if [ -n "$h" ] && cc_poser "$b" "$g" && chmod +x "$g" && [ "$(cc_sha256 "$g")" = "$h" ]; then
-      cc_ref_set "$rel" "$h" || { rm -f "$g"; b=""; }
+      cc_ref_set "$rel" "$h" || { rm -f "$g"; r=pose; }
     else
-      rm -f "$g"; b=""
+      rm -f "$g"; r=pose
     fi
   fi
   rm -rf "$tmp"
-  [ -n "$b" ] || return 1
   # Sur une installation, gum n'est jamais « présent donc bon » : un gum recréé pendant que le téléchargement
   # échouait (ou posé d'avance) n'a pas l'empreinte notée, donc n'est pas accepté.
-  if cc_strict; then cc_ref_ok "$rel"; else [ -f "$CC_GUM" ]; fi
+  if [ -z "$r" ]; then
+    if cc_strict; then cc_ref_ok "$rel" || r=pose; else [ -f "$g" ] || r=pose; fi
+  fi
+  # Posé ne suffit pas : il doit S'EXÉCUTER. Un fichier qui a disparu entre-temps a été retiré (antivirus) ; un fichier
+  # qui est là mais ne démarre pas est bloqué. Dans les deux cas il ne reste rien : le prochain essai repart de zéro.
+  if [ -z "$r" ]; then
+    rc=0; cc_gum_s_execute "$g" || rc=$?
+    if [ "$rc" != 0 ]; then
+      if [ -f "$g" ]; then r="execution (code $rc)"; else r=retire; fi
+      rm -f "$g"; cc_ref_drop "$rel" || true
+    fi
+  fi
+  if [ -n "$r" ]; then cc_gum_noter_raison "$r"; return 1; fi
+  cc_gum_effacer_raison
 }
 
 # ─── Noyau baluchon-core ─────────────────────────────────────────────────────
@@ -1164,7 +1239,10 @@ cc_release_a_jour() {
   [ -f "$ROOT/.baluchon-sums" ] && [ ! -L "$ROOT/.baluchon-sums" ] && [ "$(cc_sha256 "$ROOT/.baluchon-sums")" = "$h" ] || return 1
   # Sans gum, le menu n'existe pas : mieux vaut retenter l'installation.
   [ -f "$ROOT/tools/gum/$PLAT/gum$EXE" ] || return 1
-  cc_installation_authentique "$sums"
+  cc_installation_authentique "$sums" || return 1
+  # Et un gum qui ne s'exécute pas (bloqué, à moitié retiré) n'est pas un menu non plus. Lancé seulement ici, APRÈS que
+  # cc_installation_authentique a accepté son empreinte.
+  cc_gum_s_execute "$ROOT/tools/gum/$PLAT/gum$EXE"
 }
 
 # Nom d'hôte DNS sûr (même règle que le noyau : jamais de tiret ni de point en tête, rien hors

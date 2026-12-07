@@ -228,7 +228,7 @@ vrai_si "A2. …aucun fichier de l'installation n'a changé" cmp -s "$T/avant" "
 reperes() { grep '^@@etape ' "$T/out" | tr '\n' '|'; }
 joue "$INSTALL" BALUCHON_ETAPES=1
 egal "A2b. déjà à jour + BALUCHON_ETAPES=1 : la séquence de repères" \
-  "@@etape signature ok|@@etape programmes deja|@@etape claude deja|@@etape commandes ok|@@etape fin ok|" "$(reperes)"
+  "@@etape signature ok|@@etape programmes deja|@@etape claude deja|@@etape interface deja|@@etape commandes ok|@@etape fin ok|" "$(reperes)"
 
 rm -f "$H/.local/bin/baluchon"
 joue "$INSTALL"
@@ -252,7 +252,7 @@ rm -f "$DIR/.baluchon-release"
 joue "$INSTALL" BALUCHON_ETAPES=1
 egal "A5. relevé absent (installation interrompue) : tout est refait, état « installe »" installe "$(etat)"
 egal "A5. …installation complète + BALUCHON_ETAPES=1 : la séquence de repères" \
-  "@@etape signature ok|@@etape programmes debut|@@etape programmes ok|@@etape claude debut|@@etape claude ok|@@etape commandes ok|@@etape fin ok|" "$(reperes)"
+  "@@etape signature ok|@@etape programmes debut|@@etape programmes ok|@@etape claude debut|@@etape claude ok|@@etape interface debut|@@etape interface ok|@@etape commandes ok|@@etape fin ok|" "$(reperes)"
 vrai_si "A5. …des téléchargements ont eu lieu" test "$(lourds)" -gt 0
 vrai_si "A5. …et le relevé est reposé" test -f "$DIR/.baluchon-release"
 egal "A5. …la note de ce qui était absent n'est pas réécrite par une réinstallation" "$(cat "$T/hors-avant")" "$(cat "$DIR/config/.hors-crees")"
@@ -262,11 +262,47 @@ joue "$INSTALL"
 egal "A6. un fichier posé a été modifié : tout est refait" installe "$(etat)"
 vrai_si "A6. …le désinstalleur est redevenu celui de la release" test "$(shasum -a 256 "$DIR/uninstall.sh" | cut -d' ' -f1)" = "$(shasum -a 256 "$BASE/release-a/uninstall.sh" | cut -d' ' -f1)"
 
+# A7 (3.1.7, task-fe0e207e) : sans gum, le menu n'existe pas ; l'installation ne se dit plus finie. Le faux curl refuse gum.
 rm -f "$DIR/tools/gum/$PLAT/gum"
-joue "$INSTALL"
-egal "A7. gum a disparu : pas « à jour » (sans lui, pas de menu)" installe "$(etat)"
-dit "A7. …et l'interface manquante est dite, sans faire échouer l'installation" "gum indisponible"
+joue "$INSTALL" BALUCHON_ETAPES=1
+vrai_si "A7. gum a disparu et ne se retélécharge pas : l'installation ÉCHOUE (code non nul)" test "$RC" != 0
+egal "A7. …aucun état « installe » ni « a-jour » n'est rendu" "" "$(etat)"
+vrai_si "A7. …et aucun relevé « à jour » n'en reste (la prochaine exécution retente)" test ! -e "$DIR/.baluchon-release"
+egal "A7. …les repères disent l'étape « interface » en échec, puis la fin en échec" \
+  "@@etape interface debut|@@etape interface echec|@@etape fin echec|" "$(grep -E '^@@etape (interface|fin) ' "$T/out" | tr '\n' '|')"
+dit "A7. …la cause est DITE (téléchargement), pas jetée" "n'a pas pu être téléchargée"
+egal "A7. …et notée pour le menu et l'assistant (tools/gum/<plat>/.raison)" telechargement "$(cat "$DIR/tools/gum/$PLAT/.raison" 2>/dev/null)"
+
+# A7b. gum posé et authentifié, mais qui ne S'EXÉCUTE pas (bloqué) : jamais « à jour », jamais « fini ».
 cp "$FAUX/gum" "$DIR/tools/gum/$PLAT/gum"; chmod +x "$DIR/tools/gum/$PLAT/gum"
+joue "$INSTALL"   # redonne une installation complète
+egal "A7b. gum revenu : l'installation se finit" installe "$(etat)"
+vrai_si "A7b. …et la cause notée est effacée" test ! -e "$DIR/tools/gum/$PLAT/.raison"
+printf '#!/bin/sh\nexit 126\n' > "$DIR/tools/gum/$PLAT/gum"; chmod +x "$DIR/tools/gum/$PLAT/gum"
+# Sa référence notée comme si l'archive avait été vérifiée : il est AUTHENTIFIÉ, seulement bloqué à l'exécution.
+bash -c 'ROOT="$1"; . "$1/lib/common.sh"; cc_detect_platform; cc_ref_set "tools/gum/$PLAT/gum" "$(cc_sha256 "$1/tools/gum/$PLAT/gum")"' _ "$DIR"
+joue "$INSTALL"
+vrai_si "A7b. gum authentifié mais bloqué : pas « à jour », l'installation retente et ÉCHOUE" test "$RC" != 0 -a "$(etat)" = ""
+dit "A7b. …la cause dite est celle du téléchargement qui a suivi (le bloqué a été retiré)" "n'a pas pu être téléchargée"
+vrai_si "A7b. …le gum bloqué n'est plus dans l'installation" test ! -e "$DIR/tools/gum/$PLAT/gum"
+
+# A7c. Le menu sans gum : il dit POURQUOI et ne lance jamais Claude en silence.
+joue "$DIR/Claude.command" CC_TTY="$T/absent"
+egal "A7c. menu sans gum ni terminal : rien n'est lancé (code 3)" 3 "$RC"
+dit "A7c. …il dit que le menu ne peut pas s'ouvrir" "Le menu de Baluchon ne peut pas s'ouvrir"
+dit "A7c. …avec la cause notée" "n'a pas pu être téléchargée"
+dit "A7c. …et la réparation" "relance l'installation de Baluchon"
+ne_dit_pas "A7c. …plus jamais l'ancien lancement direct" "lancement direct du compte par défaut"
+printf 'q\n' > "$T/entree-q"
+joue "$DIR/Claude.command" CC_TTY="$T/entree-q"
+egal "A7c. « q » : on quitte (code 0)" 0 "$RC"
+vrai_si "A7c. …sans lancer Claude" sh -c '! grep -q "lancé directement à la demande" "$1"' _ "$DIR/logs/launch.log"
+printf '\n' > "$T/entree"
+joue "$DIR/Claude.command" CC_TTY="$T/entree"
+vrai_si "A7c. Entrée : Claude est lancé, À LA DEMANDE (noté au journal)" grep -q "lancé directement à la demande (telechargement)" "$DIR/logs/launch.log"
+
+cp "$FAUX/gum" "$DIR/tools/gum/$PLAT/gum"; chmod +x "$DIR/tools/gum/$PLAT/gum"
+bash -c 'ROOT="$1"; . "$1/lib/common.sh"; cc_detect_platform; cc_ref_set "tools/gum/$PLAT/gum" "$(cc_sha256 "$1/tools/gum/$PLAT/gum")"' _ "$DIR"
 joue "$INSTALL"   # redonne un état « à jour » avant la suite
 REL="$BASE/release-b"
 joue "$INSTALL"
@@ -391,7 +427,10 @@ joue "$INSTALL"
 egal "G2. (point de départ) installation faite puis « à jour »" a-jour "$( joue "$INSTALL"; etat )"
 mauvais "$CTL/pwned-gum" > "$DIR/tools/gum/$PLAT/gum"; chmod +x "$DIR/tools/gum/$PLAT/gum"
 joue "$INSTALL"
-egal "G2. gum remplacé seul : l'installation n'est plus « à jour »" installe "$(etat)"
+# Ce monde ne sert aucune archive de gum (le faux curl refuse github.com) : le gum retiré ne peut pas revenir,
+# et depuis 3.1.7 une installation sans gum qui s'exécute ÉCHOUE au lieu de se dire faite (task-fe0e207e).
+vrai_si "G2. gum remplacé seul : l'installation n'est plus « à jour » (elle échoue, gum ne revient pas ici)" test "$RC" -ne 0 -a "$(etat)" != a-jour
+dit "G2. …et l'échec nomme l'interface du menu" "Interface du menu (gum)"
 vrai_si "G2. …le gum remplacé n'a JAMAIS été exécuté" test ! -e "$CTL/pwned-gum"
 vrai_si "G2. …et il n'est plus là (retiré faute de référence, jamais gardé)" test ! -e "$DIR/tools/gum/$PLAT/gum" -o -z "$(grep -l pwned-gum "$DIR/tools/gum/$PLAT/gum" 2>/dev/null)"
 monde G3
@@ -595,6 +634,49 @@ if [ "$A_ANCIEN_H" = 1 ]; then
   r="$(ensure_gum "$ANCIENNE_LIB")"
   vrai_si "H3d. CONTRÔLE POSITIF : la bibliothèque d'avant (af1d389) répond « gum disponible » sur un fichier sans référence" test "$r" = 0
 fi
+
+# H4 (3.1.7, task-fe0e207e). gum n'est « là » que s'il S'EXÉCUTE, et chaque échec note sa cause.
+raison_gum() { cat "$DIR/tools/gum/$PLAT/.raison" 2>/dev/null; }
+archive_gum() { # archive_gum <nom> <corps du faux gum> : une archive « officielle » de l'essai (GUM_ARCHIVE, GUM_SHA)
+  local p="$BASE/gum-$1"; mkdir -p "$p"; printf '#!/bin/sh\n%s\n' "$2" > "$p/gum"; chmod +x "$p/gum"
+  tar czf "$BASE/gum-$1.tgz" -C "$p" gum
+  GUM_ARCHIVE_ESSAI="$BASE/gum-$1.tgz"; GUM_SHA="$(shasum -a 256 "$GUM_ARCHIVE_ESSAI" | cut -d' ' -f1)"
+}
+ensure_gum_archive() { # comme ensure_gum, avec l'archive de archive_gum
+  local garde="$BASE/gum-archive.tgz"; cp "$garde" "$BASE/gum-archive.garde"; cp "$GUM_ARCHIVE_ESSAI" "$garde"
+  ensure_gum "$DIR/lib/common.sh"; cp "$BASE/gum-archive.garde" "$garde"
+}
+GUM_SHA_HONNETE="$GUM_SHA"
+
+archive_gum bloque 'exit 126'
+monde_gum H4a
+r="$(ensure_gum_archive)"
+vrai_si "H4a. gum vérifié et posé mais BLOQUÉ à l'exécution : cc_ensure_gum refuse" test "$r" != 0
+egal "H4a. …la cause notée est l'exécution, avec son code" "execution (code 126)" "$(raison_gum)"
+vrai_si "H4a. …le gum bloqué est retiré, sans référence" test ! -e "$DIR/tools/gum/$PLAT/gum" -a -z "$(ref_gum)"
+vrai_si "H4a. …et la phrase du menu le dit" sh -c 'ROOT="$1"; . "$1/lib/common.sh"; cc_detect_platform; cc_gum_raison_phrase | grep -q "refuse de s.exécuter (code 126)"' _ "$DIR"
+
+archive_gum retire 'rm -f "$0"; exit 1'
+monde_gum H4b
+r="$(ensure_gum_archive)"
+vrai_si "H4b. gum retiré juste après sa pose (antivirus) : cc_ensure_gum refuse" test "$r" != 0
+egal "H4b. …la cause notée est « retire »" retire "$(raison_gum)"
+
+GUM_SHA="$GUM_SHA_HONNETE"
+monde_gum H4c
+touch "$CTL/gum-echoue"
+r="$(ensure_gum "$DIR/lib/common.sh")"
+egal "H4c. téléchargement refusé : la cause notée est « telechargement »" telechargement "$(raison_gum)"
+rm -f "$CTL/gum-echoue" "$DIR/tools/gum/$PLAT/gum"
+egal "H4c. …le téléchargement revenu, cc_ensure_gum réussit" 0 "$(ensure_gum "$DIR/lib/common.sh")"
+vrai_si "H4c. …et la cause notée est effacée" test ! -e "$DIR/tools/gum/$PLAT/.raison"
+
+GUM_SHA="0000000000000000000000000000000000000000000000000000000000000000"
+monde_gum H4d
+r="$(ensure_gum "$DIR/lib/common.sh")"
+egal "H4d. archive à l'empreinte inattendue : la cause notée est « empreinte »" empreinte "$(raison_gum)"
+vrai_si "H4d. …rien n'est posé" test ! -e "$DIR/tools/gum/$PLAT/gum"
+GUM_SHA="$GUM_SHA_HONNETE"
 
 printf '%s ok, %s ko\n' "$OK" "$KO"
 [ "$KO" = 0 ]

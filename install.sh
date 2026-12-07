@@ -52,7 +52,7 @@ ok()  { printf '\033[32m✓ %s\033[0m\n' "$*"; }
 die() { etape fin echec; printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 # Repères d'étape pour un appelant qui dessine sa propre interface (amorce, assistant) : BALUCHON_ETAPES=1.
 # Une ligne stable « @@etape <code> <statut> » sur la sortie standard ; rien sans la variable. L'appelant
-# garde le reste de la sortie dans un journal. Codes : outils signature programmes claude commandes fin ;
+# garde le reste de la sortie dans un journal. Codes : outils signature programmes claude interface commandes fin ;
 # statuts : debut ok deja echec. Contrat lu par l'amorce de la couche : ne pas renommer sans elle.
 etape() { [ "${BALUCHON_ETAPES:-0}" = 1 ] && printf '@@etape %s %s\n' "$1" "$2"; return 0; }
 sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; else sha256sum "$1" | awk '{print $1}'; fi; }
@@ -174,8 +174,19 @@ installer_complet() {
   say "Téléchargement du binaire Claude + de l'interface… (peut prendre ~1 min)"
   etape claude debut
   ( set +e; cc_ensure_binary ) || die "Échec du téléchargement de Claude."
-  cc_ensure_gum >/dev/null 2>&1 || printf '\033[33m⚠ Interface gum indisponible : baluchon lancera directement le compte par défaut.\033[0m\n'
   etape claude ok
+
+  # 4 bis) L'interface gum : SANS elle, le menu n'existe pas. Elle est une étape à part, et FATALE (3.1.7) : jusque-là
+  # son échec n'était qu'un avertissement jeté avec sa cause, et une installation sans menu se disait finie (sous
+  # Windows, chez un client comme sur le PC d'essai). Elle n'est faite que si gum S'EXÉCUTE (cc_ensure_gum) ; sinon la
+  # cause notée est dite, et la même commande relancée retente (« déjà à jour » exige aussi un gum qui s'exécute).
+  etape interface debut
+  if ! cc_ensure_gum >/dev/null; then
+    etape interface echec
+    die "Interface du menu (gum) : $(cc_gum_raison_phrase). Relance la même commande pour réessayer."
+  fi
+  ok "Interface du menu vérifiée (gum $CC_GUM_VER, elle s'exécute)"
+  etape interface ok
 }
 
 # 5) Commandes courtes : `baluchon` / `baluchon1` (2e compte) et leurs alias historiques `ccp` / `ccp1`.
@@ -223,7 +234,7 @@ installer() {
     . "$LIB_PRIVEE"
     cc_detect_platform
     ok "Baluchon est déjà installé et à jour : rien à télécharger."
-    etape programmes deja; etape claude deja
+    etape programmes deja; etape claude deja; etape interface deja
     poser_commandes   # locale et sans risque : rend la commande à qui l'avait supprimée
     etape commandes ok
   else

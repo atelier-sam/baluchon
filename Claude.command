@@ -588,8 +588,22 @@ do_partir() {
 
 # ---------- préparation ----------
 if [ ! -f "$GUMBIN" ]; then
-  # Sans interface : lancement direct du compte par défaut.
-  echo "Interface gum absente pour $PLAT — lancement direct du compte par défaut."
+  # Sans interface, le menu n'existe pas. WHY (3.1.7) : ce cas lançait Claude AUSSITÔT, sur une ligne qui ne disait ni
+  # pourquoi ni quoi faire (capture d'un vrai PC client sous Windows : la personne se retrouvait dans Claude, sans menu
+  # ni « Partir »). Désormais : la cause notée par cc_ensure_gum, la réparation, et Claude seulement si on le demande.
+  # Sans terminal (essais, tâche détachée), RIEN n'est lancé : jamais Claude en silence.
+  printf '\n  \033[33m⚠ Le menu de Baluchon ne peut pas s'"'"'ouvrir :\033[0m %s.\n' "$(cc_gum_raison_phrase)"
+  printf "  Pour le réparer, relance l'installation de Baluchon (la même commande qu'à l'installation) : elle reprend l'interface.\n"
+  printf "  Détail : %s\n\n" "$ROOT/logs/launch.log"
+  printf "  Entrée : ouvrir Claude SANS le menu (compte par défaut).  q puis Entrée : quitter.  " >&2
+  reponse=""
+  if ! IFS= read -r reponse < "${CC_TTY:-/dev/tty}" 2>/dev/null; then
+    printf '\n' >&2
+    cc_log "menu sans interface gum, pas de terminal : Claude n'est pas lancé"
+    exit 3
+  fi
+  case "$reponse" in q|Q|quitter) exit 0 ;; esac
+  cc_log "menu sans interface gum : Claude lancé directement à la demande ($(cc_gum_raison))"
   cc_ensure_binary; cc_ensure_core >/dev/null 2>&1 || true
   p="$(cc_active_profile)"; cc_write_settings "$ROOT/config/$p"
   if [ -n "${CORE:-}" ]; then exec "$CORE" --root "$ROOT" run "$p" --claude "$BIN" -- --dangerously-skip-permissions "$@"; fi

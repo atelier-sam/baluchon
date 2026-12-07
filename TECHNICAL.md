@@ -368,6 +368,13 @@ et `Claude.command`.
     binaire EXTRAIT, le fichier posé doit avoir exactement cette empreinte (sinon il est retiré), et
     « présent » ne suffit plus sur une installation : un `gum` recréé pendant un téléchargement échoué
     n'a pas de référence, donc n'est pas accepté (`cc_ensure_gum` rend 1).
+    Depuis 3.1.7, « posé » ne suffit plus non plus : `gum --version` est RÉELLEMENT lancé (après le contrôle
+    d'empreinte) ; un `gum` qui disparaît après sa pose ou refuse de démarrer (antivirus, Contrôle intelligent
+    des applications) est retiré. Chaque échec note sa cause dans `tools/gum/<plat>/.raison` (`plateforme`,
+    `telechargement`, `empreinte`, `unzip-absent`, `extraction`, `pose`, `retire`, `execution (code N)`).
+    L'installeur en fait une étape à part (`@@etape interface …`) et FATALE : une installation sans menu
+    ne se dit plus finie, « déjà à jour » exige un `gum` qui s'exécute, et le menu sans `gum` dit la cause
+    et la réparation, puis ne lance Claude qu'à la demande (jamais sans terminal).
   - **Limites dites** : `symlink_metadata` puis l'action laissent une fenêtre de course (la garantie
     complète demande `openat`/`O_NOFOLLOW`/`unlinkat` par libc : non fait) ; un autre compte qui peut
     écrire dans le dossier ET lire le nom du temporaire pendant sa courte vie pourrait l'échanger ;
