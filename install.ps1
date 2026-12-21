@@ -6,8 +6,8 @@
 #
 #  UNE seule chaine d'installation pour les deux systemes. Ce script ne fait que ce que Windows exige
 #  en plus :
-#   1. Git portable (bash + outils) dans .baluchon\git-win, verifie contre le digest publie par
-#      l'API GitHub ; le menu de Baluchon est le meme script bash que sur Mac, lance par ce bash.
+#   1. Git portable (bash + outils) dans .baluchon\git-win, verifie contre une empreinte
+#      epinglee dans cet installeur signe ; le menu de Baluchon est le meme script bash que sur Mac, lance par ce bash.
 #   2. SHA256SUMS de la derniere release, SIGNE (ssh-keygen -Y verify, cle ci-dessous), puis
 #      install.sh de cette release, verifie contre SHA256SUMS.
 #   3. install.sh, lance par le bash de Git portable : il pose et verifie TOUT le reste exactement
@@ -21,6 +21,7 @@
 #  BALUCHON_OUVRIR_MENU=1 (ouvre le menu a la fin), BALUCHON_ETAT_SORTIE et BALUCHON_ETAPES (voir install.sh),
 #  BALUCHON_CACHE (dossier de fichiers deja telecharges par l'appelant, nommes <sha256>.bin : Git portable et
 #  Claude ; une copie n'est prise que si son empreinte RECALCULEE est celle attendue, sinon telechargement normal).
+#  BALUCHON_GIT_CACHE_SHA256 : l'assistant exige cette epingle exacte et interdit le repli reseau de Git et Claude.
 #  Fichier volontairement en ASCII (pas d'accents) : PowerShell 5.1 lit les scripts sans BOM en ANSI.
 # ============================================================
 $ErrorActionPreference = "Stop"
@@ -29,8 +30,11 @@ $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest est 10x plus lent
 
 $CcpDl  = if ($env:CCP_DL) { $env:CCP_DL } else { "https://github.com/atelier-sam/baluchon/releases/latest/download" }
 $Signer = "baluchon-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIRcs8TrzgdQa1DTZ/Tdt2qUYCBeNuJ1p/DP27yyDttp"
+# Source unique pour le prechargement Rust et la porte d'inventaire. Changer les deux lignes ensemble.
+$PortableGitUrl = 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe'
+$PortableGitSha256 = '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391'
 $SignerId = ($Signer -split ' ')[0]
-$Dir    = if ($env:BALUCHON_DIR) { $env:BALUCHON_DIR } else { "$env:USERPROFILE\.baluchon" }
+$Dir    = [IO.Path]::GetFullPath($(if ($env:BALUCHON_DIR) { $env:BALUCHON_DIR } else { "$env:USERPROFILE\.baluchon" })).TrimEnd([char[]]@("\", "/"))
 $W      = Join-Path $env:TEMP ("baluchon-install-" + [guid]::NewGuid().ToString("N"))
 
 # Sortie avec code. Lance par -File (amorce de la couche, essais) : `exit`, dont l'appelant lit le code. Lance par
@@ -45,11 +49,16 @@ function Stop-Install([int]$code) {
 # Reperes d'etape (BALUCHON_ETAPES=1) : meme contrat que etape() d'install.sh, ecrits sur la sortie standard
 # brute (pas Write-Host) pour qu'un appelant qui la lit ligne a ligne les recoive dans l'ordre.
 function Etape($code, $statut) { if ($env:BALUCHON_ETAPES -eq "1") { [Console]::Out.WriteLine("@@etape $code $statut"); [Console]::Out.Flush() } }
-function Fail($msg) { Etape "fin" "echec"; Write-Host "X $msg" -ForegroundColor Red; Remove-Item -Recurse -Force $W -ErrorAction SilentlyContinue; Stop-Install 1 }
+function Fail($msg) { Etape "fin" "echec"; Write-Host "X $msg" -ForegroundColor Red; Stop-Install 1 }
 function Ok($msg)   { Write-Host "OK $msg" -ForegroundColor Green }
 function Say($msg)  { Write-Host ". $msg" -ForegroundColor Cyan }
 function Sha($path) { (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLower() }
 function Get($url, $out) { Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing }
+function Write-BaluchonCommand($path, $ligne) {
+  # Cmd lit d'abord la ligne ASCII qui change de page de codes, puis le chemin UTF-8.
+  # Sans cela PowerShell 5.1 et cmd n'emploient pas forcement la meme page pour les accents.
+  [IO.File]::WriteAllText($path, "@chcp 65001 >nul 2>&1`r`n$ligne`r`n", [Text.UTF8Encoding]::new($false))
+}
 
 # "Partir" (menu) efface tout SAUF git-win, dont le bash tourne encore, et pose .baluchon-a-finir (voir
 # uninstall.sh). Cette fonction finit le travail une fois bash termine : git-win avec reessais (un guetteur
@@ -72,47 +81,206 @@ function Finish-Depart {
   return -not (Test-Path -LiteralPath $Dir)
 }
 
+# Le verrou couvre aussi le parcours PowerShell et la pose des commandes, meme si les deux
+# appels utilisent des orthographes differentes du chemin. Aucun fichier de verrou a effacer.
+function Prendre-Verrou($nom) {
+  $verrou = [Threading.Mutex]::new($false, $nom)
+  try {
+    try { if ($verrou.WaitOne(0)) { return $verrou } }
+    catch [Threading.AbandonedMutexException] { return $verrou }
+  } catch {
+    $verrou.Dispose()
+    throw
+  }
+  $verrou.Dispose()
+}
+
+# --- 1) Git portable (bash du menu, ssh-keygen, curl) ----------------------------------------
+function Tester-OutilGit($chemin, $arguments, $sortie) {
+  if (-not (Test-Path -LiteralPath $chemin -PathType Leaf)) { return $false }
+  $psi = [Diagnostics.ProcessStartInfo]::new($chemin, $arguments)
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.RedirectStandardInput = $true
+  $proc = $null
+  try {
+    $proc = [Diagnostics.Process]::Start($psi)
+    $proc.StandardInput.Close()
+    $lu = $proc.StandardOutput.ReadToEndAsync()
+    $null = $proc.StandardError.ReadToEndAsync()
+    if ($proc.WaitForExit(60000)) {
+      if ($proc.ExitCode -ne 0) { return $false }
+      if ($lu.Wait(1000)) { return $lu.Result -match $sortie }
+    } else {
+      try { $proc.Kill() } catch {}
+    }
+  } catch { return $false }
+  finally { if ($proc) { $proc.Dispose() } }
+  # Un antivirus ou un disque lent peut retarder un Git sain. Seul un echec autorise son remplacement.
+  throw "La sonde Git ne repond pas apres 60 s ($chemin)."
+}
+
+function Test-GitPortable($racine) {
+  $arbre = Get-Item -LiteralPath $racine -Force -ErrorAction SilentlyContinue
+  if (-not $arbre -or -not $arbre.PSIsContainer -or ($arbre.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+  $temoin = Join-Path $W 'git-temoin.pub'
+  [IO.File]::WriteAllText($temoin, ($Signer -split ' ', 2)[1] + "`n")
+  return (Tester-OutilGit (Join-Path $racine 'bin/bash.exe') '--version' 'GNU bash, version') -and
+         (Tester-OutilGit (Join-Path $racine 'usr/bin/ssh-keygen.exe') "-l -f `"$temoin`"" '\(ED25519\)')
+}
+
+function Deplacer-ArbreGit($source, $destination) {
+  $item = Get-Item -LiteralPath $source -Force
+  if ($item.PSIsContainer) { [IO.Directory]::Move($source, $destination) }
+  else { [IO.File]::Move($source, $destination) }
+}
+
+function Supprimer-DossierGit($chemin) {
+  # Comme Finish-Depart, cmd retire les jonctions sans parcourir leur cible. L'expansion tardive
+  # garde litteraux les caracteres du chemin, meme si le nom du profil contient un % ou un !.
+  $cmd = Join-Path ([Environment]::SystemDirectory) 'cmd.exe'
+  $psi = [Diagnostics.ProcessStartInfo]::new($cmd, '/d /v:on /c rmdir /s /q "!BALUCHON_GIT_A_EFFACER!" 2>nul')
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.EnvironmentVariables['BALUCHON_GIT_A_EFFACER'] = $chemin
+  $p = [Diagnostics.Process]::Start($psi)
+  try { $p.WaitForExit() } finally { $p.Dispose() }
+}
+
+function Effacer-ArbreGit($chemin) {
+  $item = Get-Item -LiteralPath $chemin -Force -ErrorAction SilentlyContinue
+  if (-not $item) { return }
+  try {
+    if ($item.PSIsContainer) { Supprimer-DossierGit $chemin }
+    else { [IO.File]::Delete($chemin) }
+  } catch {}
+  if (Get-Item -LiteralPath $chemin -Force -ErrorAction SilentlyContinue) {
+    Say "Dossier Git encore utilise, effacement a la prochaine relance : $chemin"
+  }
+}
+
+function Retablir-GitPortable($destination, $precedent, $stage) {
+  $pose = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+  if ($pose) { Deplacer-ArbreGit $destination $stage }
+  try { Deplacer-ArbreGit $precedent $destination }
+  catch {
+    if ($pose) { Deplacer-ArbreGit $stage $destination }
+    throw
+  }
+}
+
+function Install-PortableGit {
+  $destination = Join-Path $Dir "git-win"
+  $precedent = Join-Path $Dir "git-win-precedent"
+  $prefixe = "$destination\"
+  if (Get-Process bash -ErrorAction SilentlyContinue | Where-Object {
+    $_.Path -and $_.Path.StartsWith($prefixe, [StringComparison]::OrdinalIgnoreCase)
+  }) { throw "Git portable est utilise par un menu ouvert." }
+  Say "Telechargement de Git portable (interface + outils, une seule fois) ..."
+  $exe = Join-Path $W "git.7z.exe"
+  $nom = ($PortableGitUrl -split '/')[-1]
+  # Le cache evite un transfert. Seule l'empreinte de la COPIE privee fait foi.
+  $cacheVerifie = $false
+  if ($env:BALUCHON_CACHE) {
+    $c = Join-Path $env:BALUCHON_CACHE "$PortableGitSha256.bin"
+    $item = Get-Item -LiteralPath $c -Force -ErrorAction SilentlyContinue
+    if ($item -and -not $item.PSIsContainer -and -not $item.LinkType) {
+      try {
+        Copy-Item -LiteralPath $c -Destination $exe -Force
+        $cacheVerifie = (Sha $exe) -eq $PortableGitSha256
+      } catch {}
+    }
+  }
+  if ($cacheVerifie) {
+    Say "Git portable : copie prechargee (empreinte verifiee)"
+  } else {
+    if ($env:BALUCHON_GIT_CACHE_SHA256) { throw "Git portable absent du cache verifie : preparation a reprendre." }
+    Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue
+    try { Get $PortableGitUrl $exe } catch { throw "Telechargement de $nom impossible. Verifie la connexion a github.com puis relance." }
+    if ((Sha $exe) -ne $PortableGitSha256) { throw "Empreinte invalide pour $nom." }
+  }
+
+  # Dossier voisin sur le meme volume : aucun remplacement avant validation du nouvel arbre.
+  $stage = Join-Path $Dir ('.git-win-' + [guid]::NewGuid().ToString('N'))
+  try {
+    & $exe -o"$stage" -y | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-GitPortable $stage)) {
+      throw "Git portable mal extrait ou inexecutable."
+    }
+    $ancien = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+    if ($ancien) { Deplacer-ArbreGit $destination $precedent }
+    $pose = $false
+    try {
+      [IO.Directory]::Move($stage, $destination)
+      $pose = $true
+      if (-not (Test-GitPortable $destination)) { throw "Git portable inexecutable apres la pose." }
+    } catch {
+      if ($ancien) { Retablir-GitPortable $destination $precedent $stage }
+      elseif ($pose) { Effacer-ArbreGit $destination }
+      throw
+    }
+    if ($ancien) { Effacer-ArbreGit $precedent }
+  } finally {
+    Effacer-ArbreGit $stage
+  }
+  Ok "Git portable verifie et installe"
+}
+
+function Assurer-GitPortable {
+  Get-ChildItem -LiteralPath $Dir -Directory -Force | Where-Object {
+    $_.Name -match '^\.git-win-[0-9a-f]{32}$'
+  } | ForEach-Object { Effacer-ArbreGit $_.FullName }
+
+  $destination = Join-Path $Dir 'git-win'
+  $precedent = Join-Path $Dir 'git-win-precedent'
+  $valide = Test-GitPortable $destination
+  if (Get-Item -LiteralPath $precedent -Force -ErrorAction SilentlyContinue) {
+    if ($valide) { Effacer-ArbreGit $precedent }
+    else {
+      # Une interruption peut avoir coupe l'echange. Retablir l'ancien nom avant tout nouvel essai.
+      $stage = Join-Path $Dir ('.git-win-' + [guid]::NewGuid().ToString('N'))
+      try { Retablir-GitPortable $destination $precedent $stage }
+      finally { Effacer-ArbreGit $stage }
+      $valide = Test-GitPortable $destination
+    }
+  }
+  if ($valide) { Etape "outils" "deja"; return }
+  Etape "outils" "debut"
+  Install-PortableGit
+  Etape "outils" "ok"
+}
+try { $verrou = Prendre-Verrou "Global\Baluchon-install" }
+catch { Fail "Verrou d'installation inaccessible. Relance depuis le compte Windows habituel." }
+if (-not $verrou) { Fail "Une installation Baluchon est deja en cours. Attends sa fin puis relance." }
+try {
+if (-not [IO.Path]::GetFileName($Dir)) { Fail "Le dossier d'installation doit etre sous la racine du volume." }
+if ($env:BALUCHON_GIT_CACHE_SHA256 -and $env:BALUCHON_GIT_CACHE_SHA256 -cne $PortableGitSha256) {
+  Fail "L'epingle Git de l'assistant differe de celle de l'installeur."
+}
+$racine = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
+if ($racine -and ($racine.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+  Fail "Le dossier d'installation est un lien Windows ($Dir). Choisis un dossier reel."
+}
 # Un depart precedent inacheve (fenetre fermee avant la derniere etape) : on le termine avant de reinstaller,
 # pour repartir d'un Git portable verifie plutot que de reprendre un git-win que plus rien n'authentifie.
 if ((Test-Path -LiteralPath "$Dir\.baluchon-a-finir") -and -not (Test-Path -LiteralPath "$Dir\.baluchon-install")) {
   if (-not (Finish-Depart) -and (Test-Path -LiteralPath "$Dir\git-win")) { Fail "Un depart precedent n'a pas pu finir ($Dir\git-win) : ferme les fenetres Baluchon et relance." }
 }
 
-New-Item -ItemType Directory -Force -Path $W, "$Dir\git-win" | Out-Null
+[IO.Directory]::CreateDirectory($W) | Out-Null
+[IO.Directory]::CreateDirectory($Dir) | Out-Null
 Say "Installation de Baluchon dans $Dir"
 
-# --- 1) Git portable (bash du menu, ssh-keygen, curl) ----------------------------------------
-function Install-PortableGit {
-  Say "Telechargement de Git portable (interface + outils, une seule fois) ..."
-  $rel = Invoke-RestMethod "https://api.github.com/repos/git-for-windows/git/releases/latest" -Headers @{ "User-Agent" = "baluchon-install" }
-  $asset = $rel.assets | Where-Object { $_.name -match '^PortableGit-.*-64-bit\.7z\.exe$' } | Select-Object -First 1
-  if (-not $asset) { Fail "Git portable introuvable dans la release officielle." }
-  if (-not $asset.digest -or $asset.digest -notmatch '^sha256:') { Fail "Empreinte de Git portable non publiee : refus." }
-  $exe = Join-Path $W "git.7z.exe"
-  $want = $asset.digest.Substring(7).ToLower()
-  # Un fichier deja telecharge par l'appelant (BALUCHON_CACHE, nomme par son empreinte) n'est qu'un raccourci :
-  # il n'est pris que si son empreinte RECALCULEE est celle que GitHub publie, jamais sur la foi de son nom ;
-  # ni lien ni dossier. Sinon : le telechargement habituel, a l'identique.
-  $cache = $null
-  if ($env:BALUCHON_CACHE -and $want -match '^[0-9a-f]{64}$') {
-    $c = Join-Path $env:BALUCHON_CACHE "$want.bin"
-    $item = Get-Item -LiteralPath $c -Force -ErrorAction SilentlyContinue
-    if ($item -and -not $item.PSIsContainer -and -not $item.LinkType -and (Sha $c) -eq $want) { $cache = $c }
-  }
-  if ($cache) { Copy-Item -LiteralPath $cache -Destination $exe -Force; Say "Git portable : copie prechargee (empreinte verifiee)" } else { Get $asset.browser_download_url $exe }
-  if ((Sha $exe) -ne $want) { Fail "Empreinte invalide pour Git portable." }
-  & $exe -o"$Dir\git-win" -y | Out-Null
-  if (-not (Test-Path "$Dir\git-win\bin\bash.exe")) { Fail "Git portable mal extrait (bash.exe absent)." }
-  Ok "Git portable verifie et installe"
-}
-if (-not (Test-Path "$Dir\git-win\bin\bash.exe")) { Etape "outils" "debut"; Install-PortableGit; Etape "outils" "ok" } else { Etape "outils" "deja" }
 $Bash = "$Dir\git-win\bin\bash.exe"
 
 # TOUJOURS le ssh-keygen de Git portable (verifie a l'etape 1), jamais celui de Windows : le
 # ssh-keygen de C:\Windows\System32\OpenSSH ne voit pas la fin d'un stdin redirige et attend
 # indefiniment (mesure le 15/11/2026 sur Windows 11 : -Y verify bloque, celui de Git rend 0).
 $SshKeygen = "$Dir\git-win\usr\bin\ssh-keygen.exe"
-if (-not (Test-Path $SshKeygen)) { Fail "ssh-keygen de Git portable introuvable : impossible d'authentifier la release." }
+try { Assurer-GitPortable }
+catch { Fail "Git portable : $($_.Exception.Message) Ferme les fenetres Baluchon puis relance." }
 
 # --- 2) Sommes signees de la release, puis install.sh verifie -------------------------------
 Get "$CcpDl/SHA256SUMS" "$W\SHA256SUMS"
@@ -152,10 +320,17 @@ $env:BALUCHON_DIR = $Dir -replace '\\', '/'
 # (mesure le 16/11/2026). Il est ouvert a la fin de ce script, par claude.cmd, qui sait finir un "Partir".
 $ouvrirMenu = ($env:BALUCHON_OUVRIR_MENU -eq "1")
 $env:BALUCHON_OUVRIR_MENU = "0"
-& $Bash --noprofile --norc ("$W\install.sh" -replace '\\', '/')
-$rc = $LASTEXITCODE
+# Le bash non-login ne lit pas /etc/profile. Le curl des Git recents est sous ucrt64, celui des
+# anciens sous mingw64. Le ssh-keygen MSYS doit aussi preceder celui de System32 dans install.sh.
+$cheminInitial = $env:Path
+try {
+  $env:Path = "$Dir\git-win\usr\bin;$Dir\git-win\ucrt64\bin;$Dir\git-win\mingw64\bin;$Dir\git-win\cmd;$cheminInitial"
+  & $Bash --noprofile --norc ("$W\install.sh" -replace '\\', '/')
+  $rc = $LASTEXITCODE
+} finally {
+  $env:Path = $cheminInitial
+}
 if ($ouvrirMenu) { $env:BALUCHON_OUVRIR_MENU = "1" } else { Remove-Item Env:BALUCHON_OUVRIR_MENU -ErrorAction SilentlyContinue }
-Remove-Item -Recurse -Force $W -ErrorAction SilentlyContinue
 # "Partir" a pu tout effacer pendant le menu : rien d'autre a poser. Derniere etape (git-win), relue.
 if (-not (Test-Path "$Dir\.baluchon-install")) {
   if (Test-Path -LiteralPath "$Dir\.baluchon-a-finir") {
@@ -171,19 +346,31 @@ if ($rc -ne 0) { Fail "Installation interrompue (code $rc) : relance la meme com
 
 # --- 4) Commandes courtes et PATH -------------------------------------------------------------
 $binDir = "$env:USERPROFILE\.local\bin"
-New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-# Une seule ligne qui ENCHAINE sur claude.cmd (pas de `call`) : cmd ne revient jamais lire cette commande,
+[IO.Directory]::CreateDirectory($binDir) | Out-Null
+# La derniere ligne ENCHAINE sur claude.cmd (pas de `call`) : cmd ne revient jamais lire cette commande,
 # que "Partir" efface pendant le menu (sinon : "Le fichier de commandes est introuvable").
 foreach ($n in @("baluchon", "ccp")) {
-  Set-Content "$binDir\$n.cmd"  "@`"$Dir\claude.cmd`" %*"
+  Write-BaluchonCommand "$binDir\$n.cmd" "@`"$Dir\claude.cmd`" %*"
 }
 foreach ($n in @("baluchon1", "ccp1")) {
-  Set-Content "$binDir\$n.cmd" "@set `"CC_PROFILE=2`" & `"$Dir\claude.cmd`" %*"
+  Write-BaluchonCommand "$binDir\$n.cmd" "@set `"CC_PROFILE=2`" & `"$Dir\claude.cmd`" %*"
 }
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath -notlike "*$binDir*") {
   [Environment]::SetEnvironmentVariable("Path", "$userPath;$binDir", "User")
   Write-Host "$binDir ajoute au PATH (rouvre le terminal)." -ForegroundColor Yellow
+}
+} finally {
+  $verrou.ReleaseMutex()
+  $verrou.Dispose()
+  # Le dossier temporaire ne contient que des fichiers. Ne jamais descendre dans un sous-dossier.
+  if (Test-Path -LiteralPath $W -PathType Container) {
+    $temporaire = Get-Item -LiteralPath $W -Force -ErrorAction SilentlyContinue
+    if ($temporaire -and -not ($temporaire.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      Get-ChildItem -LiteralPath $W -File -Force | Remove-Item -Force -ErrorAction SilentlyContinue
+      try { [IO.Directory]::Delete($W, $false) } catch {}
+    }
+  }
 }
 Etape "commandes" "ok"
 if ($ouvrirMenu) {

@@ -372,6 +372,9 @@ et `Claude.command`.
     d'empreinte) ; un `gum` qui disparaît après sa pose ou refuse de démarrer (antivirus, Contrôle intelligent
     des applications) est retiré. Chaque échec note sa cause dans `tools/gum/<plat>/.raison` (`plateforme`,
     `telechargement`, `empreinte`, `unzip-absent`, `extraction`, `pose`, `retire`, `execution (code N)`).
+    Depuis 3.1.9, le ZIP Windows est vérifié avant de lire son membre complet avec `unzip`, le
+    `tar.exe` de `System32` (Windows 10 1803 et suivants), ou le lecteur ZIP de .NET via Windows
+    PowerShell. Le code historique `unzip-absent` signale l'absence des trois lecteurs.
     L'installeur en fait une étape à part (`@@etape interface …`) et FATALE : une installation sans menu
     ne se dit plus finie, « déjà à jour » exige un `gum` qui s'exécute, et le menu sans `gum` dit la cause
     et la réparation, puis ne lance Claude qu'à la demande (jamais sans terminal).
@@ -447,12 +450,20 @@ et `Claude.command`.
   suppression après des contrôles réussis : code 3, profils conservés, relance qui aboutit). Chaque épreuve nouvelle est
   rejouée contre l'ancien code (lu dans l'historique git) et doit y échouer. Les essais posent une clé
   de signature JETABLE à la place de celle du produit.
-- **Windows** : même chaîne. `install.ps1` n'est qu'une amorce : Git portable (digest de l'API GitHub),
-  `SHA256SUMS` signé vérifié par le `ssh-keygen` de Git portable (celui de `System32\OpenSSH` ne voit pas la fin
+- **Windows** : même chaîne. `install.ps1` pose Git portable depuis une URL versionnée et vérifie le SHA-256 épinglé, puis contrôle
+  `SHA256SUMS` signé avec le `ssh-keygen` de Git portable (celui de `System32\OpenSSH` ne voit pas la fin
   d'un stdin redirigé et bloque à jamais), puis `install.sh` vérifié, lancé par ce bash : wizard, noyau, Claude,
   gum, relevé signé et menu sont posés exactement comme sur Mac. Les commandes `baluchon.cmd`… enchaînent sur
   `claude.cmd` (pas de `call`). Lancé par `irm … | iex`, un échec rend l'invite (`break`) au lieu de fermer la
-  fenêtre ; par `-File` (amorce de la couche), il sort avec son code.
+  fenêtre. Lancé par `-File` depuis la couche, il sort avec son code.
+  Le verrou Windows sérialise la pose jusqu’aux commandes courtes. L’installateur attend les sorties
+  de `bash --version` et de `ssh-keygen` sur la clé publique témoin avant de réutiliser Git. Chaque
+  sonde dispose de 60 s. Une expiration préserve le Git existant. L’extraction est contrôlée avant
+  le renommage puis à son emplacement final. `git-win-precedent` permet de rétablir l’ancien Git
+  si la pose échoue. L’installeur efface les arbres inutiles avec `rmdir /s /q`, qui retire les
+  jonctions sans parcourir leur cible. Un dossier verrouillé est repris au prochain lancement.
+  L’amorce attend 20 s pour sa sonde et dispose du client OpenSSH de Windows pour authentifier
+  l’installateur quand le Git existant est endommagé ou ne répond pas.
   « Partir » sous Windows : un exécutable en cours ne s'efface pas (le `rm` de MSYS le déplace dans la Corbeille,
   où il reste). `uninstall.sh` efface donc tout sauf `git-win` et pose `.baluchon-a-finir` ; `claude.cmd` (dans un
   seul bloc, puisqu'il est lui-même effacé, sortie par `(goto) 2>nul`) ou `install.ps1`, une fois bash terminé,
@@ -489,7 +500,17 @@ aussi les jetons Cloudflare Access de cet hôte.
   `SHA256SUMS` signé `baluchon-release` (clé publique dans `install.sh`, `install.ps1`,
   `lib/common.sh` ; `release.sh` vérifie qu'elles concordent).
 - `gum` 0.17.0, `cloudflared` 2026.10.7, Win32-OpenSSH 10.4.0.0p1 : empreintes
-  épinglées. Git for Windows : `digest` de l'API GitHub.
+  épinglées. Git for Windows est épinglé par URL et SHA-256 dans `install.ps1`.
+
+L’assistant compile la même épingle Git depuis `install.ps1`. Le mode cache seul s’applique si
+une séance est ouverte au lancement et que la version publique correspond. L’installeur compare le SHA-256 transmis
+à son propre littéral et recalcule l’empreinte sur sa copie de l’archive. Si Git ou Claude manque
+au cache au moment où il en a besoin, il arrête l’essai avant le gros transfert. Les préchargements
+Git et Claude avancent en séance avec la bride (2 Mo/s, avec recul dès que le rapport de qualité
+signale une dégradation). Hors séance, l’installeur peut télécharger les archives manquantes.
+Si une séance s’ouvre entre-temps, l’assistant arrête cet installeur et rend l’essai au budget.
+Les sondes Git et Claude de l’assistant disposent de 60 s. Claude compte comme prêt s’il répond
+à `--version` après vérification de son empreinte.
 
 Variable `CCP_DL` : adresse de la release, pour une recette locale. La signature reste exigée.
 
@@ -510,6 +531,19 @@ Les deux scripts servent à toute édition sans être copiés : `build-core.sh` 
 `BIN_NAME` et `DIST_DIR` ; `release.sh` lit `CCP_SIGN_KEY`, `CCP_SIGNER_ID`, `CCP_SIGNER_SRC`,
 `CCP_SIGNER_COPIES`, `CCP_ASSETS`, `CCP_OUT`, `CCP_DENY_DIRS`, `CCP_GATES` et `CCP_TAG` (voir
 l'en-tête du script).
+
+Sous Windows, `install.ps1` épingle l'URL de Git portable et son SHA-256. Une copie nommée
+`<sha256>.bin` dans `BALUCHON_CACHE` est recopiée dans un dossier temporaire et sa somme recalculée
+avant l'extraction. Si la copie manque ou diffère, seul l'actif épinglé est téléchargé.
+La version 2.56.1.windows.2 a été vérifiée contre la [release Git for Windows](https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2).
+
+L'inventaire des outils indispensables à l'installation, au menu et à la désinstallation Windows
+est dans `scripts/verifier-git-portable.sh`. Sous Linux, il lit l'épingle d'`install.ps1`, vérifie
+l'archive puis vérifie la présence de chaque chemin avec `bsdtar`. Le `curl` de cette version se
+trouve dans `ucrt64/bin`. Les utilitaires MSYS dont `awk`, `cygpath`, `sha256sum`, `ssh` et
+`ssh-keygen` se trouvent dans `usr/bin` (dont `id` pour « Partir », `ps` pour les crochets et `tput` et `clear` pour le menu). `shasum` est facultatif. En l'absence d'`unzip`, Windows
+fournit les deux autres lecteurs du ZIP. `cmd.exe`, `winget` et les services Windows viennent
+également du système.
 
 Puis publier `dist/release/*` comme assets d'une release : les installeurs lisent
 `github.com/atelier-sam/baluchon/releases/latest/download/`. `install.sh`, `install.ps1` et

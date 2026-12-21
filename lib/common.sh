@@ -291,6 +291,10 @@ cc_download_binary() {
   if src="$(cc_cache_fond "$sha")"; then
     cc_info "Claude $ver : copie préchargée (empreinte recalculée)"
   else
+    if [ -n "${BALUCHON_GIT_CACHE_SHA256:-}" ]; then
+      rm -rf "$w"
+      cc_die "Claude absent du cache vérifié : préparation à reprendre."
+    fi
     src="$w/$binname"
     curl -fsSL "$CC_RELEASES/$ver/$plat/$binname" -o "$src" || { rm -rf "$w"; cc_die "Téléchargement échoué pour $plat"; }
   fi
@@ -383,7 +387,7 @@ cc_ensure_binary() {
     ver="$(tr -d ' \r\n' < "$ROOT/VERSION" 2>/dev/null || echo unknown)"
     if [ -n "$want" ] && BIN="$(cc_runnable "$raw" "$ver/$PLAT" "$want" 2>/dev/null)"; then return 0; fi
     cc_warn "Le binaire Claude ne correspond à aucune empreinte vérifiée : il est retéléchargé et revérifié."
-    rm -f "$raw"; cc_download_binary "$PLAT" "$BINNAME"
+    cc_download_binary "$PLAT" "$BINNAME"
     want="$(cc_ref_get "$rel")"
   fi
   ver="$(tr -d ' \r\n' < "$ROOT/VERSION" 2>/dev/null || echo unknown)"
@@ -447,7 +451,7 @@ cc_gum_raison_phrase() {
     plateforme*)     printf "aucune interface gum n'existe pour cette plateforme (%s)" "${PLAT:-?}" ;;
     telechargement*) printf "l'interface gum n'a pas pu être téléchargée depuis github.com (réseau, proxy ou pare-feu ?)" ;;
     empreinte*)      printf "l'archive de l'interface gum téléchargée n'avait pas l'empreinte attendue : elle a été refusée" ;;
-    unzip-absent*)   printf "l'outil unzip manque pour extraire l'interface gum" ;;
+    unzip-absent*)   printf "aucun outil Windows ne permet d'extraire l'interface gum" ;;
     extraction*)     printf "l'interface gum n'a pas pu être extraite de son archive" ;;
     pose*)           printf "l'interface gum n'a pas pu être posée dans %s" "$ROOT/tools/gum" ;;
     retire*)         printf "l'interface gum a disparu juste après sa pose (un antivirus l'a sans doute mise en quarantaine)" ;;
@@ -458,6 +462,42 @@ cc_gum_raison_phrase() {
 # gum s'exécute-t-il VRAIMENT ? Seulement après que son empreinte a été acceptée (règle : aucun octet non authentifié
 # n'est lancé). Rend le code de `gum --version` (126/127 : bloqué ou introuvable).
 cc_gum_s_execute() { "$1" --version </dev/null >/dev/null 2>&1; }
+
+# L'appelant a DÉJÀ vérifié l'archive. Les trois lecteurs ne sortent que le même membre, dans $tmp.
+# Code 2 : aucun extracteur. Tout échec d'un extracteur présent devient « extraction ».
+cc_gum_extraire_zip() { # <archive> <membre complet> <sortie>
+  local archive="$1" membre="$2" sortie="$3" systeme natif
+  local racine="${SystemRoot:-${SYSTEMROOT:-${WINDIR:-${windir:-}}}}"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$archive" "$membre" >"$sortie" || return 1
+    return 0
+  fi
+  # Ni le tar de Git ni un PowerShell du PATH : on prend les exécutables de Windows.
+  [ -n "$racine" ] || return 2
+  systeme="$(cygpath -u "$racine")" || return 1
+  systeme="${systeme%/}/System32"
+  if [ -f "$systeme/tar.exe" ]; then
+    natif="$(cygpath -aw "$archive")" || return 1
+    MSYS2_ARG_CONV_EXCL='*' "$systeme/tar.exe" -xOf "$natif" -- "$membre" >"$sortie" || return 1
+    return 0
+  fi
+  local ps="$systeme/WindowsPowerShell/v1.0/powershell.exe" sortie_native
+  [ -f "$ps" ] || return 2
+  natif="$(cygpath -aw "$archive")" && sortie_native="$(cygpath -aw "$sortie")" || return 1
+  # Les chemins et le membre passent comme données, avec leur encodage natif, jamais comme code PowerShell.
+  MSYS2_ARG_CONV_EXCL='*' MSYS2_ENV_CONV_EXCL='CC_GUM_ZIP;CC_GUM_MEMBRE;CC_GUM_SORTIE' \
+    CC_GUM_ZIP="$natif" CC_GUM_MEMBRE="$membre" CC_GUM_SORTIE="$sortie_native" \
+    "$ps" -NoProfile -NonInteractive -Command '
+      $ErrorActionPreference = [System.Management.Automation.ActionPreference]::Stop
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $zip = [IO.Compression.ZipFile]::OpenRead($env:CC_GUM_ZIP)
+      try {
+        $entry = $zip.GetEntry($env:CC_GUM_MEMBRE)
+        if ($null -eq $entry) { exit 1 }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $env:CC_GUM_SORTIE)
+      } finally { $zip.Dispose() }
+    ' || return 1
+}
 
 cc_ensure_gum() {
   local g="$ROOT/tools/gum/$PLAT/gum$EXE" os arch tmp b="" asset h r="" rc rel="tools/gum/$PLAT/gum$EXE"
@@ -488,21 +528,21 @@ cc_ensure_gum() {
   # (cc_poser) et le fichier POSÉ doit avoir exactement l'empreinte calculée, sinon il est retiré.
   # Chaque étape qui échoue nomme sa cause (r) ; la première qui échoue arrête la suite.
   if [ "$CC_OS" = win32 ]; then
-    # Membre de l'archive NOMMÉ en entier (version épinglée) : l'unzip natif de Git portable ne
-    # reconnaît pas le motif '*gum.exe' (« filename not matched », mesuré le 15/11/2026 sur Windows 11),
-    # et gum ne s'installait jamais sur Windows.
+    # Le membre complet est nécessaire avec l'unzip de Git (les motifs du shell n'y fonctionnent pas).
     asset="gum_${CC_GUM_VER}_${os}_${arch}.zip"
-    if ! { mkdir -p "$tmp/x" && curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.zip"; }; then
+    if ! curl -fsSL "https://github.com/charmbracelet/gum/releases/download/v${CC_GUM_VER}/$asset" -o "$tmp/g.zip"; then
       r=telechargement
     elif ! cc_check_sha "$tmp/g.zip" "$(cc_gum_sha "${os}_${arch}")"; then
       r=empreinte
-    elif ! command -v unzip >/dev/null 2>&1; then
-      r=unzip-absent
-    elif ! ( cd "$tmp/x" && unzip -o -j "$tmp/g.zip" "gum_${CC_GUM_VER}_${os}_${arch}/gum.exe" >/dev/null 2>&1 ) \
-         || [ ! -f "$tmp/x/gum.exe" ]; then
-      r=extraction
     else
-      b="$tmp/x/gum.exe"
+      b="$tmp/gum.exe"
+      rc=0
+      cc_gum_extraire_zip "$tmp/g.zip" "${asset%.zip}/gum.exe" "$b" 2>/dev/null || rc=$?
+      if [ "$rc" = 2 ]; then
+        r=unzip-absent
+      elif [ "$rc" != 0 ] || [ ! -s "$b" ] || [ -L "$b" ]; then
+        r=extraction
+      fi
     fi
   else
     asset="gum_${CC_GUM_VER}_${os}_${arch}.tar.gz"
