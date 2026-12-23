@@ -171,6 +171,25 @@ function Retablir-GitPortable($destination, $precedent, $stage) {
   }
 }
 
+# L'archive auto-extractible affiche "Please, wait" avec un bouton Cancel, meme avec son option -gm2 (essaye sous
+# Windows 11). Lancee cachee, elle n'affiche rien. Une question eventuelle serait cachee aussi : d'ou la duree limitee.
+function Extraire-SansFenetre($archive, $vers) {
+  $demarrage = New-Object Diagnostics.ProcessStartInfo $archive, "-o`"$vers`" -y"
+  $demarrage.UseShellExecute = $true
+  $demarrage.WindowStyle = 'Hidden'
+  $extraction = [Diagnostics.Process]::Start($demarrage)
+  $duree = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    while (-not $extraction.WaitForExit(500)) {
+      if ($duree.Elapsed.TotalMinutes -ge 20) { throw "Extraction de Git portable trop longue, arretee." }
+    }
+    return $extraction.ExitCode
+  } finally {
+    if (-not $extraction.HasExited) { try { $extraction.Kill(); [void]$extraction.WaitForExit(5000) } catch {} }
+    $extraction.Dispose()
+  }
+}
+
 function Install-PortableGit {
   $destination = Join-Path $Dir "git-win"
   $precedent = Join-Path $Dir "git-win-precedent"
@@ -205,8 +224,7 @@ function Install-PortableGit {
   # Dossier voisin sur le meme volume : aucun remplacement avant validation du nouvel arbre.
   $stage = Join-Path $Dir ('.git-win-' + [guid]::NewGuid().ToString('N'))
   try {
-    & $exe -o"$stage" -y | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-GitPortable $stage)) {
+    if ((Extraire-SansFenetre $exe $stage) -ne 0 -or -not (Test-GitPortable $stage)) {
       throw "Git portable mal extrait ou inexecutable."
     }
     $ancien = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue

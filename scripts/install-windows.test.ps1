@@ -12,7 +12,7 @@ $erreurs = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
   (Join-Path $Racine 'install.ps1'), [ref]$tokens, [ref]$erreurs)
 if ($erreurs.Count -ne 0) { throw ($erreurs | Out-String) }
-$fonctions = @('Sha', 'Tester-OutilGit', 'Test-GitPortable', 'Install-PortableGit', 'Assurer-GitPortable',
+$fonctions = @('Sha', 'Tester-OutilGit', 'Test-GitPortable', 'Extraire-SansFenetre', 'Install-PortableGit', 'Assurer-GitPortable',
   'Deplacer-ArbreGit', 'Effacer-ArbreGit', 'Retablir-GitPortable', 'Write-BaluchonCommand', 'Prendre-Verrou')
 foreach ($nom in $fonctions) {
   $definition = $ast.Find({
@@ -22,6 +22,8 @@ foreach ($nom in $fonctions) {
   if (-not $definition) { throw "fonction manquante : $nom" }
   . ([scriptblock]::Create($definition.Extent.Text))
 }
+# La fenetre elle-meme ne se voit que sous Windows ; ici, le lancement cache doit rester ecrit.
+if (${function:Extraire-SansFenetre}.ToString() -notmatch "WindowStyle = 'Hidden'") { throw 'extraction avec fenetre' }
 foreach ($variable in @('$PortableGitUrl', '$Signer')) {
   $pin = $ast.Find({
     param($n)
