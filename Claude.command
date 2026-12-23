@@ -9,6 +9,9 @@
 #  dégradé : liste des comptes + lancement direct.
 # ============================================================
 set -uo pipefail
+# Un mot à l'écran avant les vérifications (claude.cmd l'a déjà dit sous Windows).
+[ -n "${CC_OUVERTURE_DITE:-}" ] || printf '\n  Ouverture du menu, un instant…\n'
+unset CC_OUVERTURE_DITE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 . "$ROOT/lib/common.sh"
@@ -23,10 +26,22 @@ sub() { ( trap - INT; "$@" ); }
 
 cc_ensure_gum >/dev/null 2>&1 || true
 GUMBIN="${CC_GUM:-$ROOT/tools/gum/$PLAT/gum$EXE}"
-gum() { "$GUMBIN" "$@"; }
 
 ORANGE="#D84D2B"; DG="244"; OK="42"; ERRC="203"; WARNC="214"
 aD=$'\033[2m'; aR=$'\033[0m'; aO=$'\033[38;2;216;77;43m'; aB=$'\033[1m'
+
+# gum n'a pas de traduction : ses aides (« toggle • enter submit ») sont coupées, et l'aide est dite en français
+# au-dessus des listes et des questions (sur la sortie d'erreur : la sortie standard porte le choix).
+export GUM_CHOOSE_SHOW_HELP=false GUM_CONFIRM_SHOW_HELP=false GUM_INPUT_SHOW_HELP=false
+gum() {
+  local aide=""
+  case "${1:-}" in
+    choose) case " $* " in *" --no-limit "*) aide="↑↓ se déplacer · Espace cocher · Entrée valider" ;; *) aide="↑↓ choisir · Entrée valider" ;; esac ;;
+    confirm) aide="←→ choisir · Entrée valider" ;;
+  esac
+  [ -z "$aide" ] || printf '  %s%s%s\n' "$aD" "$aide" "$aR" >&2
+  "$GUMBIN" "$@"
+}
 
 cols()        { local c; c=$(tput cols 2>/dev/null || echo "${COLUMNS:-80}"); case "$c" in ''|*[!0-9]*) c=80;; esac; echo "$c"; }
 free_space()  { df -h "$ROOT" 2>/dev/null | awk 'NR==2{print $4}'; }

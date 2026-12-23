@@ -19,6 +19,10 @@ if not exist "%BASH%" (
 )
 set "ROOTU=%ROOT:\=/%"
 set "R=%ROOT:~0,-1%"
+REM Git bash met parfois des dizaines de secondes a demarrer la premiere fois : un mot tout de suite.
+echo.
+echo   Ouverture du menu, un instant...
+set "CC_OUVERTURE_DITE=1"
 REM "Partir" (menu) efface tout SAUF git-win, dont le bash tourne encore, et pose .baluchon-a-finir
 REM (voir uninstall.sh). Ce fichier-ci est efface pendant que cmd l'execute : le lancement et la
 REM derniere etape tiennent donc dans UN bloc entre parentheses, lu en entier avant d'etre execute.
